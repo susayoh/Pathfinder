@@ -1,0 +1,164 @@
+schemaVersion: "1.0.0"
+name: Command Injection Signatures
+description: Inert OWASP A03 OS command injection regression markers (read-only/no-op tokens such as whoami and id).
+category: command-injection
+cases:
+  - id: cmdi-semicolon-whoami
+    name: Semicolon command separator with whoami
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/ping
+      query:
+        host: "example.com;whoami"
+    variationTarget:
+      location: query
+      key: host
+    tags: [owasp-a03, query, separator]
+    notes: Validates detection of semicolon-chained command tokens.
+
+  - id: cmdi-pipe-ls
+    name: Pipe operator with directory listing command
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/ping
+      query:
+        host: "example.com | ls -la"
+    variationTarget:
+      location: query
+      key: host
+    tags: [owasp-a03, query, pipe]
+    notes: Validates detection of shell pipe command chaining.
+
+  - id: cmdi-double-amp-id
+    name: Logical AND command separator with id
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/ping
+      query:
+        host: "example.com && id"
+    variationTarget:
+      location: query
+      key: host
+    tags: [owasp-a03, query, separator]
+    notes: Validates detection of && command execution chains.
+
+  - id: cmdi-double-pipe-uname
+    name: Logical OR command separator with uname
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/ping
+      query:
+        host: "example.com || uname -a"
+    variationTarget:
+      location: query
+      key: host
+    tags: [owasp-a03, query, separator]
+    notes: Validates detection of || fallback command chains.
+
+  - id: cmdi-subshell-dollar-paren
+    name: POSIX command substitution $(whoami)
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "$(whoami)"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, subshell]
+    notes: Validates detection of POSIX $() command substitution syntax.
+
+  - id: cmdi-backtick-substitution
+    name: Backtick command substitution
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "`id`"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, backtick]
+    notes: Validates detection of backtick shell substitution tokens.
+
+  - id: cmdi-bin-bash-path
+    name: Explicit /bin/bash binary path reference
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/run
+      query:
+        bin: "/bin/bash"
+    variationTarget:
+      location: query
+      key: bin
+    tags: [owasp-a03, query, binary-path]
+    notes: Validates blocking of direct Unix shell interpreter paths.
+
+  - id: cmdi-ifs-separator
+    name: Shell IFS whitespace evasion token
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/ping
+      query:
+        host: "example.com;cat${IFS}/etc/passwd"
+    variationTarget:
+      location: query
+      key: host
+    tags: [owasp-a03, query, ifs-evasion]
+    notes: Validates detection of ${IFS} used as a space substitute.
+
+  - id: cmdi-powershell-encoded-flag
+    name: PowerShell EncodedCommand flag marker
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/run
+      query:
+        cmd: "powershell -EncodedCommand SQBFAFgA"
+    variationTarget:
+      location: query
+      key: cmd
+    tags: [owasp-a03, query, powershell]
+    notes: Validates detection of PowerShell encoded command invocation flags.
+
+  - id: cmdi-json-body-separator
+    name: Command separator inside JSON POST body
+    category: command-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/diagnostics
+      contentType: application/json
+      body: '{"host":"example.com; whoami"}'
+    variationTarget:
+      location: json-field
+      key: host
+    tags: [owasp-a03, body, json]
+    notes: Validates request body inspection detects shell separator syntax.

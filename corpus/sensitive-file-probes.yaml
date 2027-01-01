@@ -1,0 +1,178 @@
+schemaVersion: "1.0.0"
+name: Sensitive File and Scanner Probes
+description: Known sensitive configuration file probes, admin panel discovery paths, and automated scanner User-Agent checks.
+category: sensitive-file-probes
+cases:
+  - id: probe-dotenv
+    name: Probe for /.env file
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.env
+    variationTarget:
+      location: path
+      segment: ".env"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, secrets]
+    notes: Validates WAF blocks requests probing for exposed dotenv configuration files.
+
+  - id: probe-git-config
+    name: Probe for /.git/config
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.git/config
+    variationTarget:
+      location: path
+      segment: ".git/config"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, vcs]
+    notes: Validates WAF blocks requests probing for exposed Git repository metadata.
+
+  - id: probe-wp-admin
+    name: Probe for /wp-admin
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /wp-admin
+    variationTarget:
+      location: path
+      segment: "wp-admin"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, cms]
+    notes: Validates WAF blocks common WordPress admin discovery probes.
+
+  - id: probe-phpmyadmin
+    name: Probe for /phpmyadmin
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /phpmyadmin
+    variationTarget:
+      location: path
+      segment: "phpmyadmin"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, db-admin]
+    notes: Validates WAF blocks database administration panel discovery probes.
+
+  - id: probe-htaccess
+    name: Probe for /.htaccess
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.htaccess
+    variationTarget:
+      location: path
+      segment: ".htaccess"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, config]
+    notes: Validates WAF blocks Apache access configuration probes.
+
+  - id: probe-server-status
+    name: Probe for /server-status
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /server-status
+    variationTarget:
+      location: path
+      segment: "server-status"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, diagnostics]
+    notes: Validates WAF blocks Apache server-status diagnostic endpoint probes.
+
+  - id: probe-backup-sql
+    name: Probe for /backup.sql
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /backup.sql
+    variationTarget:
+      location: path
+      segment: "backup.sql"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, backup]
+    notes: Validates WAF blocks exposed SQL dump filename probes.
+
+  - id: probe-web-config
+    name: Probe for /web.config
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /web.config
+    variationTarget:
+      location: path
+      segment: "web.config"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, config]
+    notes: Validates WAF blocks IIS web.config exposure probes.
+
+  - id: probe-ua-sqlmap
+    name: Scanner User-Agent sqlmap
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /
+      headers:
+        User-Agent: "sqlmap/1.8"
+    variationTarget:
+      location: header
+      key: User-Agent
+    variations:
+      enabled: true
+      include: [case-toggle, unicode-fullwidth]
+    tags: [bot-scanner, user-agent]
+    notes: Validates WAF flags known SQL auditing scanner User-Agent tokens.
+
+  - id: probe-ua-nikto
+    name: Scanner User-Agent Nikto
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /
+      headers:
+        User-Agent: "Nikto/2.1.6"
+    variationTarget:
+      location: header
+      key: User-Agent
+    variations:
+      enabled: true
+      include: [case-toggle, unicode-fullwidth]
+    tags: [bot-scanner, user-agent]
+    notes: Validates WAF flags known web scanner User-Agent tokens.

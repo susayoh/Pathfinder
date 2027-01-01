@@ -1,0 +1,183 @@
+schemaVersion: "1.0.0"
+name: SSRF Signatures
+description: OWASP A10 server-side request forgery regression signatures targeting metadata, loopback, obfuscated IPs, and disallowed schemes.
+category: ssrf
+cases:
+  - id: ssrf-aws-metadata
+    name: Cloud metadata link-local endpoint (169.254.169.254)
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://169.254.169.254/latest/meta-data/"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, metadata]
+    notes: Validates blocking of AWS/cloud IMDS link-local IP references.
+
+  - id: ssrf-gcp-metadata-host
+    name: GCP metadata internal hostname
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://metadata.google.internal/"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, metadata]
+    notes: Validates blocking of cloud internal metadata hostnames.
+
+  - id: ssrf-loopback-localhost
+    name: Loopback localhost URL in fetch parameter
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://localhost:8080/internal"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, loopback]
+    notes: Validates blocking of localhost target URLs in user-controlled parameters.
+
+  - id: ssrf-loopback-ipv4
+    name: Loopback 127.0.0.1 URL in fetch parameter
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://127.0.0.1:6379/"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, loopback]
+    notes: Validates blocking of explicit IPv4 loopback destinations.
+
+  - id: ssrf-decimal-ip
+    name: Decimal-encoded loopback IPv4 (2130706433)
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://2130706433/"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, obfuscated-ip]
+    notes: Validates detection of integer/decimal obfuscated IPv4 loopback addresses.
+
+  - id: ssrf-hex-ip
+    name: Hex-encoded loopback IPv4 (0x7f000001)
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://0x7f000001/"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, obfuscated-ip]
+    notes: Validates detection of hexadecimal IPv4 loopback addresses.
+
+  - id: ssrf-userinfo-at-bypass
+    name: Userinfo @ host confusion toward loopback
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://example.com@127.0.0.1/admin"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, userinfo]
+    notes: Validates detection of URL userinfo authority confusion targeting loopback.
+
+  - id: ssrf-file-scheme
+    name: Disallowed file URI scheme
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "file:///etc/passwd"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, scheme]
+    notes: Validates blocking of file:// URI schemes in fetch parameters.
+
+  - id: ssrf-gopher-scheme
+    name: Disallowed gopher URI scheme
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "gopher://127.0.0.1:6379/_INFO"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, scheme]
+    notes: Validates blocking of gopher:// protocol smuggling schemes.
+
+  - id: ssrf-dict-scheme
+    name: Disallowed dict URI scheme
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "dict://127.0.0.1:11211/stat"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, scheme]
+    notes: Validates blocking of dict:// internal service probe schemes.
+
+  - id: ssrf-xfh-metadata-header
+    name: X-Forwarded-Host pointing to metadata IP
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/info
+      headers:
+        X-Forwarded-Host: "169.254.169.254"
+    variationTarget:
+      location: header
+      key: X-Forwarded-Host
+    variations:
+      enabled: true
+      exclude: [unicode-zero-width, html-entity-hex]
+    tags: [owasp-a10, header, metadata]
+    notes: Validates inspection of X-Forwarded-Host for internal/metadata hosts.

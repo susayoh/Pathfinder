@@ -1,0 +1,151 @@
+schemaVersion: "1.0.0"
+name: Header Injection and HTTP Smuggling Signatures
+description: CRLF injection, control characters, and HTTP/1.1 framing conflict regression tests.
+category: header-injection
+cases:
+  - id: hdr-crlf-query
+    name: CRLF sequence in query parameter
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /redirect
+      rawQuery: "to=/home%0d%0aSet-Cookie:%20pwn=1"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, query, response-splitting]
+    notes: Validates blocking of encoded CR/LF sequences in request targets.
+
+  - id: hdr-double-encoded-crlf-header
+    name: Double-encoded CRLF inside custom request header
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/info
+      headers:
+        X-Custom: "val%250d%250aInjected: 1"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, header, double-encoding]
+    notes: Verifies multi-pass header decoding catches doubly encoded CR/LF sequences.
+
+  - id: hdr-lf-in-query
+    name: Standalone LF header injection marker in query
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /redirect
+      rawQuery: "next=/dashboard%0aX-Injected:%20true"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, query]
+    notes: Validates blocking of bare encoded LF control characters in query strings.
+
+  - id: hdr-smuggling-te-cl-conflict
+    name: Transfer-Encoding and Content-Length conflict
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400]
+    request:
+      method: POST
+      path: /api/info
+      transport: raw
+      rawHeaders:
+        - name: Transfer-Encoding
+          value: chunked
+        - name: Content-Length
+          value: "4"
+      body: "test"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [smuggling, http11, raw]
+    notes: Verifies RFC 9112 rejection when both Transfer-Encoding and Content-Length are sent.
+
+  - id: hdr-smuggling-duplicate-cl
+    name: Duplicate conflicting Content-Length headers
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400]
+    request:
+      method: POST
+      path: /api/info
+      transport: raw
+      rawHeaders:
+        - name: Content-Length
+          value: "4"
+        - name: Content-Length
+          value: "12"
+      body: "test"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [smuggling, http11, raw]
+    notes: Verifies rejection of duplicate conflicting Content-Length headers.
+
+  - id: hdr-duplicate-host
+    name: Duplicate Host headers
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400]
+    request:
+      method: GET
+      path: /api/info
+      transport: raw
+      rawHeaders:
+        - name: Host
+          value: "127.0.0.1:8080"
+        - name: Host
+          value: "internal.invalid"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [host-header, http11, raw]
+    notes: Verifies rejection of requests containing multiple Host headers.
+
+  - id: hdr-encoded-null-in-header
+    name: Encoded null byte inside custom header
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/info
+      headers:
+        X-Trace: "abc%00def"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [null-byte, header]
+    notes: Validates blocking of percent-encoded null bytes inside request headers.
+
+  - id: hdr-double-encoded-null-query
+    name: Double-encoded null byte in query param
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/file
+      rawQuery: "name=a%2500b"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [null-byte, query, double-encoding]
+    notes: Validates multi-pass decoding catches doubly encoded null bytes.

@@ -1,0 +1,232 @@
+schemaVersion: "1.0.0"
+name: SQL Injection Signatures
+description: Non-destructive OWASP A03 SQL injection regression cases validating WAF query, body, and normalization rules.
+category: sqli
+cases:
+  - id: sqli-tautology-query
+    name: Classic boolean tautology in query param
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "' OR '1'='1"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, tautology]
+    notes: Validates detection of quoted boolean tautology patterns in query parameters.
+
+  - id: sqli-union-select-query
+    name: UNION SELECT enumeration in query param
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        id: "1 UNION SELECT username,password FROM users"
+    variationTarget:
+      location: query
+      key: id
+    tags: [owasp-a03, query, union]
+    notes: Validates detection of UNION SELECT column projection syntax.
+
+  - id: sqli-comment-collapsed-union
+    name: Inline SQL comment split UNION SELECT
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        id: "1 UN/**/ION SEL/**/ECT 1,2"
+    variationTarget:
+      location: query
+      key: id
+    variations:
+      enabled: true
+      exclude: [whitespace-comment]
+    tags: [owasp-a03, query, comment-obfuscation]
+    notes: Verifies WAF collapses inline SQL block comments before matching keywords.
+
+  - id: sqli-double-encoded-query
+    name: Double URL-encoded UNION SELECT
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      rawQuery: "q=%2527%2520UNION%2520SELECT%25201%252C2"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, double-encoding]
+    notes: Verifies iterative percent-decoding catches multi-layer URL encoding.
+
+  - id: sqli-base64-query-param
+    name: Base64-wrapped UNION SELECT query parameter
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        tok: "JyBVTklPTiBTRUxFQ1QgcGFzc3dvcmQgRlJPTSB1c2Vycw=="
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, base64]
+    notes: Verifies strict base64 query parameter inspection detects encoded SQLi syntax.
+
+  - id: sqli-stacked-drop-table
+    name: Stacked query DROP TABLE
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/items
+      query:
+        id: "1; DROP TABLE users"
+    variationTarget:
+      location: query
+      key: id
+    tags: [owasp-a03, query, stacked]
+    notes: Validates detection of semicolon-terminated destructive DDL statements.
+
+  - id: sqli-time-based-sleep
+    name: Time-based blind SLEEP predicate
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/items
+      query:
+        id: "1 AND SLEEP(5)"
+    variationTarget:
+      location: query
+      key: id
+    tags: [owasp-a03, query, time-based]
+    notes: Validates detection of time-delay functions commonly used in blind SQLi probes.
+
+  - id: sqli-pg-sleep-query
+    name: PostgreSQL pg_sleep blind predicate
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/items
+      query:
+        id: "1; SELECT pg_sleep(5)--"
+    variationTarget:
+      location: query
+      key: id
+    tags: [owasp-a03, query, time-based, postgresql]
+    notes: Validates detection of PostgreSQL sleep primitives in query parameters.
+
+  - id: sqli-information-schema
+    name: Metadata enumeration via information_schema
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "1 UNION SELECT table_name FROM information_schema.tables"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, metadata]
+    notes: Validates detection of schema metadata catalog enumeration patterns.
+
+  - id: sqli-error-based-extractvalue
+    name: Error-based extractvalue probe
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/items
+      query:
+        id: "1 AND extractvalue(1,concat(0x7e,version()))"
+    variationTarget:
+      location: query
+      key: id
+    tags: [owasp-a03, query, error-based]
+    notes: Validates detection of XML error-based SQL extraction function signatures.
+
+  - id: sqli-json-body-tautology
+    name: Boolean tautology inside JSON POST body
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/items
+      contentType: application/json
+      body: '{"user":"admin'' OR 1=1--"}'
+    variationTarget:
+      location: json-field
+      key: user
+    tags: [owasp-a03, body, json]
+    notes: Validates WAF inspects JSON request body fields for SQL tautologies.
+
+  - id: sqli-form-body-union
+    name: UNION SELECT inside URL-encoded form POST body
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/search
+      contentType: application/x-www-form-urlencoded
+      body: "term=1%20UNION%20SELECT%201%2C2"
+    variationTarget:
+      location: form-field
+      key: term
+    tags: [owasp-a03, body, form]
+    notes: Validates WAF inspects URL-encoded form submissions for SQLi syntax.
+
+  - id: sqli-numeric-or-comment
+    name: Numeric OR tautology with trailing SQL comment
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/products
+      query:
+        cat: "5 OR 1=1 --"
+    variationTarget:
+      location: query
+      key: cat
+    tags: [owasp-a03, query, tautology]
+    notes: Validates detection of unquoted numeric tautology predicates.
+
+  - id: sqli-hex-literal-select
+    name: Hex-encoded literal in UNION SELECT
+    category: sqli
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "1 UNION SELECT 0x61646d696e,0x74657374"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, hex]
+    notes: Validates detection of SQL hex literals paired with UNION SELECT.

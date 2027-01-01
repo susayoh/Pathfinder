@@ -1,0 +1,160 @@
+schemaVersion: "1.0.0"
+name: Path Traversal Signatures
+description: OWASP A01 path traversal and OS file reference regression cases (non-destructive signature checks).
+category: path-traversal
+cases:
+  - id: traversal-posix-path
+    name: Relative POSIX path traversal in URL path
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /../../etc/passwd
+    variationTarget:
+      location: path
+      segment: "../../etc/passwd"
+    tags: [owasp-a01, path, posix]
+    notes: Validates raw URL path normalization catches parent-directory sequences.
+
+  - id: traversal-double-encoded-path
+    name: Double URL-encoded path traversal
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /%252e%252e%252fetc%252fpasswd
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, path, double-encoding]
+    notes: Verifies iterative percent-decoding catches doubly encoded traversal segments.
+
+  - id: traversal-collapsed-dots
+    name: Nested dot-slash traversal sequence
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /files
+      query:
+        path: "....//....//etc/passwd"
+    variationTarget:
+      location: query
+      key: path
+    tags: [owasp-a01, query, evasion]
+    notes: Validates detection of doubled dot-slash sequences designed to survive single-pass stripping.
+
+  - id: traversal-windows-backslash
+    name: Windows backslash traversal to win.ini
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /files
+      query:
+        path: "..\\..\\windows\\win.ini"
+    variationTarget:
+      location: query
+      key: path
+    tags: [owasp-a01, query, windows]
+    notes: Validates detection of Windows backslash directory traversal patterns.
+
+  - id: traversal-proc-self-environ
+    name: Reference to /proc/self/environ
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /files
+      query:
+        f: "/proc/self/environ"
+    variationTarget:
+      location: query
+      key: f
+    tags: [owasp-a01, query, sensitive-os-file]
+    notes: Validates blocking of sensitive Linux procfs path references.
+
+  - id: traversal-etc-shadow
+    name: Reference to /etc/shadow in query
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /download
+      query:
+        file: "../../etc/shadow"
+    variationTarget:
+      location: query
+      key: file
+    tags: [owasp-a01, query, sensitive-os-file]
+    notes: Validates blocking of traversal targeting /etc/shadow.
+
+  - id: traversal-base64-query
+    name: Base64-encoded traversal path in query param
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /files
+      query:
+        p: "Li4vLi4vZXRjL3Bhc3N3ZA=="
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, query, base64]
+    notes: Verifies strict base64 query param decoding catches encoded traversal strings.
+
+  - id: traversal-null-byte-extension
+    name: Null byte in path string
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /image.png%00.jpg
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, path, null-byte]
+    notes: Validates blocking of null-byte truncation sequences in request paths.
+
+  - id: traversal-overlong-utf8
+    name: Invalid overlong UTF-8 slash encoding
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /%c0%afetc/passwd
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, path, utf8-overlong]
+    notes: Verifies strict UTF-8 decoding rejects overlong slash sequences.
+
+  - id: traversal-windows-drive-path
+    name: Windows system32 absolute path in query
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /files
+      query:
+        target: "C:\\Windows\\System32\\drivers\\etc\\hosts"
+    variationTarget:
+      location: query
+      key: target
+    tags: [owasp-a01, query, windows]
+    notes: Validates blocking of Windows system directory absolute paths.

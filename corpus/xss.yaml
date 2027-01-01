@@ -1,0 +1,198 @@
+schemaVersion: "1.0.0"
+name: Cross-Site Scripting Signatures
+description: Benign OWASP A03 XSS regression probes using inert alert(1) markers to verify WAF HTML/JS/URI normalization.
+category: xss
+cases:
+  - id: xss-script-tag-query
+    name: Basic script tag in query parameter
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "<script>alert(1)</script>"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, script-tag]
+    notes: Baseline script element detection in query strings.
+
+  - id: xss-double-encoded-script
+    name: Double URL-encoded script tag
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      rawQuery: "q=%253Cscript%253Ealert(1)%253C%252Fscript%253E"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, double-encoding]
+    notes: Verifies multi-pass percent-decoding catches doubly encoded script tags.
+
+  - id: xss-img-onerror-query
+    name: Image element with onerror event handler
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "<img src=x onerror=alert(1)>"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, event-handler]
+    notes: Validates detection of inline HTML event handler attributes.
+
+  - id: xss-svg-onload-json
+    name: SVG onload handler inside JSON POST body
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/comments
+      contentType: application/json
+      body: '{"comment":"<svg onload=alert(1)>"}'
+    variationTarget:
+      location: json-field
+      key: comment
+    tags: [owasp-a03, body, json, event-handler]
+    notes: Validates WAF inspects JSON bodies for active SVG event handlers.
+
+  - id: xss-html-entity-script
+    name: HTML entity encoded script tag
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      rawQuery: "q=%26%23x3c%3Bscript%26%23x3e%3Balert(1)"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, html-entity]
+    notes: Validates HTML numeric entity decoding prior to XSS signature matching.
+
+  - id: xss-javascript-uri-query
+    name: Executable javascript URI scheme
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        next: "javascript:alert(1)"
+    variationTarget:
+      location: query
+      key: next
+    tags: [owasp-a03, query, uri-scheme]
+    notes: Validates blocking of executable javascript pseudo-protocol redirects.
+
+  - id: xss-data-text-html-uri
+    name: Executable data text/html URI
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/preview
+      query:
+        url: "data:text/html,<script>alert(1)</script>"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a03, query, uri-scheme]
+    notes: Validates detection of data:text/html active document URIs.
+
+  - id: xss-iframe-src-query
+    name: Injected iframe element
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/render
+      query:
+        tpl: "<iframe src=https://example.invalid/embed></iframe>"
+    variationTarget:
+      location: query
+      key: tpl
+    tags: [owasp-a03, query, active-tag]
+    notes: Validates blocking of active HTML iframe element injection.
+
+  - id: xss-base64-query-param
+    name: Base64-wrapped script tag in query parameter
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        p: "PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, base64]
+    notes: Verifies strict base64 query parameter decoding catches script tags.
+
+  - id: xss-form-body-event-handler
+    name: Event handler attribute inside form POST body
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/profile
+      contentType: application/x-www-form-urlencoded
+      body: "bio=%3Cbody%20onload%3Dalert(1)%3E"
+    variationTarget:
+      location: form-field
+      key: bio
+    tags: [owasp-a03, body, form, event-handler]
+    notes: Validates form body inspection catches HTML event handlers.
+
+  - id: xss-unicode-fullwidth-script
+    name: Unicode fullwidth script tag in query
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "＜script＞alert(1)＜/script＞"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, unicode, nfkc]
+    notes: Verifies Unicode NFKC folding collapses fullwidth angle brackets prior to rule checks.
+
+  - id: xss-dom-sink-document-write
+    name: DOM sink document.write snippet in query
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "document.write('<img src=x>')"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, dom-sink]
+    notes: Validates detection of unsafe DOM sink patterns in request parameters.
