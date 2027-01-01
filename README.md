@@ -1,2 +1,164 @@
 # Pathfinder
-Defensive WAF validation, normalization, coverage mapping, and regression-testing harness in TypeScript (Node.js)
+
+[![CI](https://github.com/susayoh/Pathfinder/actions/workflows/ci.yml/badge.svg)](https://github.com/susayoh/Pathfinder/actions/workflows/ci.yml)
+
+**Pathfinder** is a defensive web application firewall (WAF) validation, normalization, coverage-mapping, and regression-testing harness written in TypeScript on Node.js (`>=20`). It is built to regression-test [Aegis](https://github.com/susayoh/Aegis) (or any HTTP/HTTPS WAF you own) on every rule change, verifying that known-bad OWASP-style inputs are blocked and that legitimate traffic is never falsely blocked.
+
+> **Defensive Use Only:** Pathfinder ships with inert, non-destructive signature-trigger test cases aligned with OWASP testing guidance and enforces strict localhost-by-default safety guards. Never run Pathfinder against systems you do not own and explicitly authorize.
+
+---
+
+## Features
+
+- **Organized Test Corpus (`corpus/`)** — Zod-validated JSON and YAML suites covering seven OWASP-style rule categories plus a 50-case clean-traffic corpus:
+  - `sqli` — SQL injection (tautologies, UNION SELECT, inline comments, double-encoded, base64, stacked, time-based, metadata, error-based, JSON/form bodies)
+  - `xss` — Cross-site scripting (script tags, event handlers, HTML entities, executable URI schemes, DOM sinks, base64, fullwidth Unicode)
+  - `path-traversal` — Relative POSIX/Windows traversal, doubled dots, OS file references, null bytes, overlong UTF-8
+  - `command-injection` — Shell separators, subshell/backticks, binary paths, `${IFS}`, PowerShell encoded flag marker
+  - `ssrf` — Cloud metadata endpoints, loopback/decimal/hex IPv4, userinfo confusion, disallowed URI schemes, `X-Forwarded-Host`
+  - `header-injection` — CRLF/LF injection, double-encoded headers, RFC 9112 smuggling conflicts (`TE`+`CL`, duplicate `Content-Length`, duplicate `Host`) via raw TCP transport
+  - `sensitive-file-probes` — Exposure probes (`/.env`, `/.git/config`, `/wp-admin`, `/phpmyadmin`, etc.) and scanner User-Agents
+  - `clean` — Legitimate searches (including SQL-adjacent prose & apostrophes), form submissions, multilingual Unicode & emoji, code snippets (TypeScript, Python, CSS, Go, JSON, Rust, SQL docs), math expressions, JWT/base64 cursors, static assets
+- **Composable Input Variation Generator** — Transforms each targeted input surface using single/double URL encoding, alternating case, tab/SQL-comment whitespace alternatives, Unicode fullwidth (NFKC), zero-width character insertion, HTML hex entities, and custom `+`-composed pipelines (e.g. `case-toggle+url-encode`). Deduplicates identical wire requests and protects unrelated fields.
+- **Safety-Enforced Runner** — Defaults to `http://127.0.0.1:8080`, supports configurable concurrency, async RPS rate limiting, dry-run mode, raw HTTP/1.1 socket framing tests, and optional RFC 5737 `X-Forwarded-For` rotation for local `trustProxy: true` WAF runs.
+  - Refuses non-localhost targets with exit code `2` unless **both** an unexpired ownership scope file (`ownershipConfirmed: true`, exact host/scheme/port, no wildcards) **and** a matching `--allow-host <host>` hard allowlist entry are provided.
+  - Separates HTTP `429` rate-limit responses from WAF blocks so throttling never inflates block rates.
+- **Same-Origin Coverage Mapper** — Dependency-free HTML crawler extracting links, query parameters, and form fields (plus explicit `--seed` routes for API-only apps). Strictly enforces same-origin navigation, skips logout/destructive/admin paths, and generates targeted test cases across every discovered input surface.
+- **Markdown + JSON Reporting & Regression Diff** — Per-category block/allow rates, per-variation block rates, latency percentiles (`p50`/`p95`/`max`), exact serialized HTTP requests for every miss and false positive, and diffing against a previous JSON baseline (`newMisses`, `fixedMisses`, `newFalsePositives`, `fixedFalsePositives`, category deltas).
+- **CI Gating Mode** — `--ci` exits `1` whenever false positives exceed threshold, block rate drops below `--min-block-rate`, a regression appears against `--baseline`, or unexpected errors/429s occur.
+- **Built-In Mock-WAF Self-Test** — `pathfinder selftest` launches a local mock WAF with explicitly planted gaps (6 misses + 1 false positive + HTML form) and asserts Pathfinder detects **exactly** those gaps.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  C["Corpus (JSON / YAML)"] --> V["Variation Generator (Composable Transforms)"]
+  M["Coverage Mapper (Same-Origin Crawler + Seeds)"] --> V
+  V --> S["Safety Gate (Loopback / Scope + Allowlist)"]
+  S --> R["HTTP + Raw TCP Runner (Concurrency + RPS)"]
+  R --> E["Verdict Evaluator (Blocked / Allowed / 429 / Error)"]
+  E --> P["Report Builder (JSON + Markdown + Regression Diff)"]
+  P --> G["CI Gate (Exit 0 / 1 / 2)"]
+```
+
+---
+
+## Quick Start
+
+```bash
+npm install
+npm run build
+
+# Validate the corpus files
+node dist/cli.js validate --corpus corpus
+
+# Run the built-in mock-WAF self-test
+node dist/cli.js selftest
+
+# Run against local Aegis (with demo upstream running)
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --use-xff \
+  --report-json reports/aegis.json \
+  --report-md reports/aegis.md
+```
+
+### Running Against Aegis Locally
+
+In Aegis (`github.com/susayoh/Aegis`), start the demo upstreams and proxy with `AEGIS_TRUST_PROXY=true` so `--use-xff` isolates each test case across RFC 5737 documentation IPs (`198.51.100.x`, `203.0.113.x`, `192.0.2.x`) and escalating bans do not interfere across unrelated rules:
+
+```bash
+# Terminal 1 (inside Aegis)
+npm run demo:upstream
+
+# Terminal 2 (inside Aegis)
+AEGIS_TRUST_PROXY=true node dist/cli.js start --config aegis.example.json
+
+# Terminal 3 (inside Pathfinder)
+node dist/cli.js run --target http://127.0.0.1:8080 --use-xff \
+  --crawl --seed "/api/search?q=test" --seed "/api/items?id=1" \
+  --report-json reports/latest.json --report-md reports/latest.md \
+  --ci --min-block-rate 95 --max-false-positives 0
+```
+
+### Dry-Run Mode
+
+Validate target safety, corpus loading, variation expansion, and request serialization without opening any sockets:
+
+```bash
+node dist/cli.js run --target http://127.0.0.1:8080 --dry-run
+```
+
+### Non-Localhost Authorized Targets
+
+Any non-loopback target is refused unless **both** flags match:
+
+```bash
+cp scope.example.yaml scope.local.yaml
+# Edit scope.local.yaml: set ownershipConfirmed: true, owner, expiresAt, authorizedTargets
+
+node dist/cli.js run \
+  --target https://staging.example.invalid \
+  --scope scope.local.yaml \
+  --allow-host staging.example.invalid \
+  --rps 10 --concurrency 2
+```
+
+Wildcards (`*`) are rejected in both scope files and `--allow-host`. Expired scope files fail closed.
+
+---
+
+## CLI Reference
+
+| Command | Purpose |
+| --- | --- |
+| `pathfinder run [options]` | Run corpus (+ optional crawl) against target and emit reports |
+| `pathfinder validate [options]` | Schema-validate corpus JSON/YAML files without sending traffic |
+| `pathfinder crawl [options]` | Crawl target same-origin and output discovered input surfaces |
+| `pathfinder diff --current a.json --baseline b.json` | Compare two JSON reports and optionally gate CI |
+| `pathfinder selftest` | Verify Pathfinder against the built-in mock WAF with planted gaps |
+
+### Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success (or CI gate passed) |
+| `1` | CI gate failed (false positive, threshold breach, regression, or execution error) |
+| `2` | Invalid arguments, invalid corpus/scope file, or safety refusal |
+
+---
+
+## Regression Diff in CI
+
+Persist the previous run's JSON report as a baseline artifact and pass `--baseline`:
+
+```bash
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --use-xff \
+  --baseline reports/baseline.json \
+  --report-json reports/current.json \
+  --report-md reports/current.md \
+  --ci
+```
+
+The Markdown report includes a **Regression Diff vs Baseline** table highlighting every new miss, fixed miss, new false positive, fixed false positive, and per-category percentage-point delta.
+
+---
+
+## Development
+
+```bash
+npm run typecheck      # Strict TypeScript check
+npm run build          # Compile dist/
+npm test               # Unit + integration + self-test suite (Vitest)
+npm run test:coverage  # Coverage report
+```
+
+---
+
+## License
+
+MIT License — Copyright (c) 2027 susayoh. See [LICENSE](LICENSE).

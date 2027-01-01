@@ -1,0 +1,19 @@
+# Example ownership scope authorization file for Pathfinder.
+# Non-localhost targets are REFUSED unless BOTH:
+#   1. A valid scope file confirms explicit ownership (ownershipConfirmed: true) and is not expired.
+#   2. The exact hostname is also passed via --allow-host <hostname> (no wildcards).
+#
+# Copy to scope.local.yaml (gitignored) and customize only for infrastructure you own and operate.
+
+schemaVersion: "1.0.0"
+ownershipConfirmed: false
+owner: "your-name-or-team"
+ticket: "QA-WAF-001"
+expiresAt: "2027-02-01T00:00:00Z"
+authorizedTargets:
+  - host: "staging.example.invalid"
+    scheme: "https"
+    port: 443
+    pathPrefixes:
+      - "/"
+notes: "Authorized defensive WAF regression testing against owned staging environment."

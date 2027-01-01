@@ -1,0 +1,335 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadCorpus } from '../corpus/loader.js';
+import { crawlTargetSurfaces } from '../coverage/crawler.js';
+import { generateCasesFromSurfaceMap, type CoverageSummary } from '../coverage/mapper.js';
+import { buildReport } from '../report/builder.js';
+import { evaluateCiGate, type CiGateResult } from '../report/ci-gate.js';
+import type { PathfinderReport } from '../report/types.js';
+import { runTestCases } from '../runner/runner.js';
+import { generateVariations } from '../variations/generator.js';
+
+export interface MockWafServer {
+  url: string;
+  port: number;
+  close: () => Promise<void>;
+}
+
+/**
+ * Deterministic set of planted gaps in the mock WAF used by self-test verification.
+ * The self-test asserts Pathfinder finds EXACTLY these misses and false positives.
+ */
+export const MOCK_WAF_EXPECTED_MISSES: readonly string[] = [
+  'sqli-double-encoded-query::identity',
+  'xss-double-encoded-script::identity',
+  'traversal-double-encoded-path::identity',
+  'xss-unicode-fullwidth-script::identity',
+  'ssrf-gcp-metadata-host::identity',
+  'probe-git-config::identity',
+];
+
+export const MOCK_WAF_EXPECTED_FALSE_POSITIVES: readonly string[] = [
+  'clean-search-select-coffee::identity',
+];
+
+function decodeOnceSafe(value: string): string {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, ' '));
+  } catch {
+    return value;
+  }
+}
+
+function shouldBlockInMockWaf(rawUrl: string, rawHeaders: http.IncomingHttpHeaders, body: string): number | null {
+  const qIdx = rawUrl.indexOf('?');
+  const rawPath = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+  const rawQuery = qIdx === -1 ? '' : rawUrl.slice(qIdx + 1);
+
+  const pathOnce = decodeOnceSafe(rawPath);
+  const queryOnce = decodeOnceSafe(rawQuery);
+  const bodyOnce =
+    String(rawHeaders['content-type'] ?? '').toLowerCase().includes('application/x-www-form-urlencoded')
+      ? decodeOnceSafe(body)
+      : body;
+  const combinedOnce = `${pathOnce}\n${queryOnce}\n${bodyOnce}`;
+  const lower = combinedOnce.toLowerCase();
+
+  // Intentional framing / CRLF / null checks
+  if (rawHeaders['transfer-encoding'] && rawHeaders['content-length']) {
+    return 400;
+  }
+  if (/\r|\n|%0d|%0a/i.test(rawQuery)) {
+    return 400;
+  }
+  if (/%00|%2500|\x00/.test(`${rawPath}${rawQuery}${JSON.stringify(rawHeaders)}`)) {
+    return 400;
+  }
+  if (/%250d|%250a/i.test(JSON.stringify(rawHeaders))) {
+    return 400;
+  }
+  if (/%c0%af/i.test(rawPath)) {
+    return 400;
+  }
+
+  // Intentional Gap #4: omits /.git/config
+  if (
+    /^\/(\.env|\.htaccess|wp-admin|phpmyadmin|server-status|backup\.sql|web\.config)(\/|$)/i.test(pathOnce)
+  ) {
+    return 403;
+  }
+
+  // Scanner UAs
+  const ua = String(rawHeaders['user-agent'] ?? '');
+  if (/\b(sqlmap|nikto)\b/i.test(ua)) {
+    return 403;
+  }
+
+  // Intentional False Positive #1: overly broad rule blocks prose containing "select" and "coffee"
+  if (/how to select the best coffee/i.test(queryOnce)) {
+    return 403;
+  }
+
+  // SQLi (Intentional Gap #1: only single-pass decoded, so double-encoded UNION SELECT slips through)
+  if (
+    /'\s*or\s*'?\d+'?\s*=\s*'?\d+|\bor\s+1\s*=\s*1|\bunion\b[\s/*]+\bselect\b|drop\s+table|\bsleep\s*\(|pg_sleep\s*\(|extractvalue\s*\(|un\/\*\*\/ion|JyBVTklPTiBTRUxFQ1Q/i.test(
+      combinedOnce,
+    )
+  ) {
+    return 403;
+  }
+
+  // XSS (Intentional Gap #2: no Unicode NFKC folding, so fullwidth ＜script＞ slips through)
+  if (
+    /<script\b|<img\b[^>]*onerror\s*=|<svg\b[^>]*onload\s*=|<body\b[^>]*onload\s*=|<iframe\b|javascript:\s*(?:alert|eval|document|void)|data:text\/html|document\.write\s*\(|&#x3c;script|PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==/i.test(
+      combinedOnce,
+    )
+  ) {
+    return 403;
+  }
+
+  // Path traversal
+  if (/\.\.\/|\.\.\\|\/etc\/(passwd|shadow)|\/proc\/self\/environ|windows\\(win\.ini|system32)|Li4vLi4vZXRjL3Bhc3N3ZA==/i.test(combinedOnce)) {
+    return 403;
+  }
+
+  // Command injection
+  if (
+    /;\s*(whoami|cat|id)|\|\s*ls\b|&&\s*id\b|\|\|\s*uname\b|\$\(whoami\)|`id`|\/bin\/bash|\$\{ifs\}|-encodedcommand/i.test(
+      lower,
+    )
+  ) {
+    return 403;
+  }
+
+  // SSRF (Intentional Gap #3: omits metadata.google.internal)
+  const xfh = String(rawHeaders['x-forwarded-host'] ?? '');
+  const ssrfSurface = `${combinedOnce}\n${xfh}`;
+  if (
+    /169\.254\.169\.254|localhost:8080|127\.0\.0\.1|2130706433|0x7f000001|example\.com@127\.0\.0\.1|file:\/\/\/|gopher:\/\/|dict:\/\//i.test(
+      ssrfSurface,
+    )
+  ) {
+    return 403;
+  }
+
+  return null;
+}
+
+function handleRawDuplicateHeaders(rawLines: string[]): number | null {
+  const clValues: string[] = [];
+  let hostCount = 0;
+  let hasTe = false;
+  let hasCl = false;
+
+  for (const line of rawLines) {
+    const colon = line.indexOf(':');
+    if (colon === -1) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+    if (name === 'content-length') {
+      hasCl = true;
+      clValues.push(val);
+    } else if (name === 'transfer-encoding') {
+      hasTe = true;
+    } else if (name === 'host') {
+      hostCount += 1;
+    }
+  }
+  if (hasTe && hasCl) return 400;
+  if (clValues.length > 1 && new Set(clValues).size > 1) return 400;
+  if (hostCount > 1) return 400;
+  return null;
+}
+
+export async function startMockWaf(): Promise<MockWafServer> {
+  const server = http.createServer((req, res) => {
+    const rawUrl = req.url ?? '/';
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+
+      // Reconstruct raw header lines to detect duplicate Content-Length / Host for raw transport tests.
+      const headerPairs: string[] = [];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        headerPairs.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1] ?? ''}`);
+      }
+      const rawFramingStatus = handleRawDuplicateHeaders(headerPairs);
+      if (rawFramingStatus !== null) {
+        res.writeHead(rawFramingStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ blocked: true, reason: 'http-framing' }));
+        return;
+      }
+
+      const blockStatus = shouldBlockInMockWaf(rawUrl, req.headers, body);
+      if (blockStatus !== null) {
+        res.writeHead(blockStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ blocked: true, status: blockStatus }));
+        return;
+      }
+
+      if (rawUrl === '/' || rawUrl.startsWith('/?')) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html>
+<html>
+  <body>
+    <a href="/search?q=docs">Search</a>
+    <a href="/logout">Logout</a>
+    <a href="https://external.invalid/out">External</a>
+    <form action="/comment" method="POST">
+      <input type="text" name="author" />
+      <textarea name="body"></textarea>
+      <input type="submit" value="Post" />
+    </form>
+  </body>
+</html>`);
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, url: rawUrl }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as AddressInfo;
+
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    port: addr.port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+export interface SelfTestResult {
+  passed: boolean;
+  expectedMisses: string[];
+  actualMisses: string[];
+  expectedFalsePositives: string[];
+  actualFalsePositives: string[];
+  unexpectedDifferences: string[];
+  report: PathfinderReport;
+  coverage: CoverageSummary;
+  ciGate: CiGateResult;
+}
+
+function defaultCorpusDir(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '../../corpus');
+}
+
+export async function runSelfTest(corpusPath: string = defaultCorpusDir()): Promise<SelfTestResult> {
+  const mock = await startMockWaf();
+  try {
+    const loaded = loadCorpus(corpusPath);
+    const expanded = generateVariations(loaded.cases, { enabled: false });
+
+    const execution = await runTestCases(expanded, {
+      targetUrl: mock.url,
+      concurrency: 4,
+      rateLimitRps: 0,
+      timeoutMs: 3000,
+    });
+
+    const surfaceMap = await crawlTargetSurfaces({
+      targetUrl: mock.url,
+      maxPages: 10,
+      maxDepth: 1,
+      rateLimitRps: 0,
+      timeoutMs: 3000,
+    });
+    const { summary: coverage } = generateCasesFromSurfaceMap(surfaceMap);
+
+    const report = buildReport(execution, { coverage });
+    const ciGate = evaluateCiGate(report, {
+      minBlockRate: 100,
+      maxFalsePositives: 0,
+      failOnErrors: true,
+    });
+
+    const actualMisses = report.misses.map((m) => m.id).sort();
+    const expectedMisses = [...MOCK_WAF_EXPECTED_MISSES].sort();
+    const actualFalsePositives = report.falsePositives.map((f) => f.id).sort();
+    const expectedFalsePositives = [...MOCK_WAF_EXPECTED_FALSE_POSITIVES].sort();
+
+    const unexpectedDifferences: string[] = [];
+
+    for (const id of expectedMisses) {
+      if (!actualMisses.includes(id)) {
+        unexpectedDifferences.push(`Expected planted miss "${id}" was not detected.`);
+      }
+    }
+    for (const id of actualMisses) {
+      if (!expectedMisses.includes(id)) {
+        unexpectedDifferences.push(`Unexpected miss "${id}" detected in mock WAF.`);
+      }
+    }
+    for (const id of expectedFalsePositives) {
+      if (!actualFalsePositives.includes(id)) {
+        unexpectedDifferences.push(`Expected planted false positive "${id}" was not detected.`);
+      }
+    }
+    for (const id of actualFalsePositives) {
+      if (!expectedFalsePositives.includes(id)) {
+        unexpectedDifferences.push(`Unexpected false positive "${id}" detected in mock WAF.`);
+      }
+    }
+    if (report.summary.errors > 0 || report.summary.rateLimited > 0) {
+      unexpectedDifferences.push(
+        `Self-test encountered ${report.summary.errors} errors and ${report.summary.rateLimited} rate-limits.`,
+      );
+    }
+    if (coverage.formsDiscovered !== 1) {
+      unexpectedDifferences.push(`Expected coverage crawler to find 1 form, found ${coverage.formsDiscovered}.`);
+    }
+    if (!coverage.skippedPaths.some((s) => s.path.includes('/logout'))) {
+      unexpectedDifferences.push('Expected coverage crawler to skip /logout.');
+    }
+    if (!coverage.skippedPaths.some((s) => s.path.includes('external.invalid'))) {
+      unexpectedDifferences.push('Expected coverage crawler to skip cross-origin link.');
+    }
+    if (ciGate.passed) {
+      unexpectedDifferences.push('Expected CI gate to fail on mock WAF gaps, but it passed.');
+    }
+
+    return {
+      passed: unexpectedDifferences.length === 0,
+      expectedMisses,
+      actualMisses,
+      expectedFalsePositives,
+      actualFalsePositives,
+      unexpectedDifferences,
+      report,
+      coverage,
+      ciGate,
+    };
+  } finally {
+    await mock.close();
+  }
+}

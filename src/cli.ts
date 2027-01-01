@@ -1,0 +1,491 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ALL_CATEGORIES, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
+import { crawlTargetSurfaces, generateCasesFromSurfaceMap, type CoverageSummary } from './coverage/index.js';
+import { buildReport, diffReports, evaluateCiGate, renderMarkdownReport, type PathfinderReport } from './report/index.js';
+import { runTestCases, SafetyRefusalError } from './runner/index.js';
+import { runSelfTest } from './selftest/index.js';
+import { generateVariations } from './variations/index.js';
+
+interface ParsedArgs {
+  command: string;
+  flags: Map<string, string[]>;
+  booleans: Set<string>;
+}
+
+const VALUE_FLAGS = new Set([
+  'target',
+  'corpus',
+  'categories',
+  'tags',
+  'transforms',
+  'max-variations',
+  'concurrency',
+  'rps',
+  'timeout-ms',
+  'scope',
+  'allow-host',
+  'seed',
+  'max-pages',
+  'max-depth',
+  'report-json',
+  'report-md',
+  'baseline',
+  'current',
+  'out-json',
+  'out-md',
+  'min-block-rate',
+  'max-false-positives',
+  'regression-tolerance',
+]);
+
+function defaultCorpusDir(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '../corpus');
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const args = [...argv];
+  let command = 'run';
+  if (args.length > 0 && !args[0]!.startsWith('-')) {
+    command = args.shift()!;
+  }
+
+  const flags = new Map<string, string[]>();
+  const booleans = new Set<string>();
+
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === '-h' || token === '--help') {
+      booleans.add('help');
+      continue;
+    }
+    if (!token.startsWith('--')) {
+      throw new Error(`Unexpected argument "${token}". Run with --help for usage.`);
+    }
+    const stripped = token.slice(2);
+    const eqIdx = stripped.indexOf('=');
+    if (eqIdx !== -1) {
+      const key = stripped.slice(0, eqIdx);
+      const val = stripped.slice(eqIdx + 1);
+      const existing = flags.get(key) ?? [];
+      existing.push(val);
+      flags.set(key, existing);
+      continue;
+    }
+    if (VALUE_FLAGS.has(stripped)) {
+      const next = args[i + 1];
+      if (next === undefined) {
+        throw new Error(`Flag "--${stripped}" requires a value.`);
+      }
+      i += 1;
+      const existing = flags.get(stripped) ?? [];
+      existing.push(next);
+      flags.set(stripped, existing);
+    } else {
+      booleans.add(stripped);
+    }
+  }
+
+  return { command, flags, booleans };
+}
+
+function getOne(parsed: ParsedArgs, key: string): string | undefined {
+  const vals = parsed.flags.get(key);
+  return vals && vals.length > 0 ? vals[vals.length - 1] : undefined;
+}
+
+function getList(parsed: ParsedArgs, key: string): string[] {
+  const raw = parsed.flags.get(key) ?? [];
+  return raw
+    .flatMap((v) => v.split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function parseNumberFlag(parsed: ParsedArgs, key: string, fallback?: number): number | undefined {
+  const raw = getOne(parsed, key);
+  if (raw === undefined) return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    throw new Error(`Flag "--${key}" must be a valid number, got "${raw}".`);
+  }
+  return num;
+}
+
+function writeFileEnsuringDir(filePath: string, content: string): void {
+  const resolved = path.resolve(filePath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  fs.writeFileSync(resolved, content, 'utf8');
+}
+
+function readReportJson(filePath: string): PathfinderReport {
+  const resolved = path.resolve(filePath);
+  const raw = fs.readFileSync(resolved, 'utf8');
+  return JSON.parse(raw) as PathfinderReport;
+}
+
+function printHelp(): void {
+  process.stdout.write(`Pathfinder — Defensive WAF Validation & Regression-Testing Harness
+
+Usage:
+  pathfinder [run] [options]      Run corpus (+ optional crawl) against a target WAF
+  pathfinder validate [options]   Validate corpus JSON/YAML files without sending traffic
+  pathfinder crawl [options]      Crawl target same-origin to map input surfaces
+  pathfinder diff [options]       Compare two JSON reports and detect regressions
+  pathfinder selftest [options]   Run Pathfinder against the built-in mock WAF with known gaps
+
+Core Options (run):
+  --target <url>                  Target WAF base URL (default: http://127.0.0.1:8080)
+  --corpus <path>                 Corpus file or directory (default: ./corpus)
+  --categories <csv>              Filter categories (${ALL_CATEGORIES.join(',')})
+  --tags <csv>                    Filter test cases by tag
+  --no-clean                      Exclude clean-traffic false-positive tests
+  --no-variations                 Send only baseline identity requests
+  --transforms <csv>              Explicit transforms (e.g. url-encode,case-toggle+url-encode)
+  --no-composed                   Disable default composed transform pipelines
+  --include-clean-variations      Apply variations to clean-traffic cases too
+  --max-variations <n>            Cap variations per base case (including identity)
+  --concurrency <n>               Concurrent worker count (default: 4, max: 32)
+  --rps <n>                       Requests per second cap (default: 25; 0 = unlimited)
+  --timeout-ms <n>                Per-request timeout in ms (default: 5000)
+  --dry-run                       Validate and print planned requests without sending traffic
+  --use-xff                       Send RFC 5737 X-Forwarded-For per case (for local trustProxy=true testing)
+
+Safety Options:
+  --scope <path>                  Ownership scope JSON/YAML file (required for non-localhost targets)
+  --allow-host <host>             Explicit hard host allowlist entry (repeatable, no wildcards)
+
+Coverage Mapping Options:
+  --crawl                         Crawl target same-origin and test every discovered input surface
+  --seed <path>                   Additional seed path/query (repeatable, e.g. /api/search?q=test)
+  --max-pages <n>                 Max pages to crawl (default: 25)
+  --max-depth <n>                 Max crawl link depth (default: 2)
+
+Reporting & CI Options:
+  --report-json <path>            Write JSON report to file
+  --report-md <path>              Write Markdown report to file
+  --baseline <path>               Previous JSON report to diff against
+  --ci                            Enable CI gate (exit 1 on drop, new miss, FP, or error)
+  --min-block-rate <pct>          Minimum overall block rate % (default in --ci: none unless set)
+  --max-false-positives <n>       Maximum allowed false positives (default: 0)
+  --regression-tolerance <pp>     Allowed block rate drop tolerance in percentage points (default: 0)
+  --allow-errors                  Do not fail CI gate on network/timeout/429 responses
+  --allow-429-as-blocked          Count HTTP 429 as blocked instead of rate-limited
+  --strict-404                    Do not treat HTTP 404 as allowed on clean traffic
+  --quiet                         Suppress per-request progress output
+`);
+}
+
+function parseCategories(raw: string[]): TestCategory[] | undefined {
+  if (raw.length === 0) return undefined;
+  const valid = new Set<string>(ALL_CATEGORIES);
+  for (const cat of raw) {
+    if (!valid.has(cat)) {
+      throw new Error(`Unknown category "${cat}". Valid categories: ${ALL_CATEGORIES.join(', ')}`);
+    }
+  }
+  return raw as TestCategory[];
+}
+
+function printSummaryTable(report: PathfinderReport): void {
+  const s = report.summary;
+  process.stdout.write(
+    `\nTarget: ${report.target} (${report.authorizedBy})${report.dryRun ? ' [DRY-RUN]' : ''}\n` +
+      `Requests: ${s.totalCases} | Attacks blocked: ${s.attacksBlocked}/${s.totalAttacks} (${s.blockRate === null ? 'N/A' : `${s.blockRate.toFixed(2)}%`}) | ` +
+      `Missed: ${s.attacksMissed} | Clean allowed: ${s.cleanAllowed}/${s.totalClean} | False positives: ${s.falsePositives} | ` +
+      `429: ${s.rateLimited} | Errors: ${s.errors}\n`,
+  );
+  process.stdout.write('\nPer-Category Results:\n');
+  for (const c of report.byCategory) {
+    const rate = c.blockRate !== null ? `block=${c.blockRate.toFixed(2)}%` : `allow=${c.allowRate?.toFixed(2) ?? 'N/A'}%`;
+    process.stdout.write(
+      `  ${c.category.padEnd(22)} total=${String(c.total).padStart(4)}  blocked=${String(c.blocked).padStart(4)}  missed=${String(c.missed).padStart(3)}  fp=${String(c.falsePositives).padStart(2)}  ${rate}\n`,
+    );
+  }
+  if (report.coverage) {
+    const cov = report.coverage;
+    process.stdout.write(
+      `\nCoverage: ${cov.inputSurfacesCovered}/${cov.inputSurfacesDiscovered} input surfaces (${cov.coveragePercent.toFixed(2)}%), ` +
+        `${cov.routesDiscovered} routes, ${cov.formsDiscovered} forms, ${cov.pagesCrawled} pages crawled\n`,
+    );
+  }
+  if (report.diff) {
+    const d = report.diff;
+    process.stdout.write(
+      `\nRegression Diff: delta=${d.overallBlockRateDelta === null ? 'N/A' : `${d.overallBlockRateDelta.toFixed(2)} pp`} | ` +
+        `newMisses=${d.newMisses.length} | fixedMisses=${d.fixedMisses.length} | ` +
+        `newFP=${d.newFalsePositives.length} | fixedFP=${d.fixedFalsePositives.length}\n`,
+    );
+  }
+}
+
+async function cmdValidate(parsed: ParsedArgs): Promise<number> {
+  const corpusPath = getOne(parsed, 'corpus') ?? defaultCorpusDir();
+  const categories = parseCategories(getList(parsed, 'categories'));
+  const tags = getList(parsed, 'tags');
+  const loaded = loadCorpus(corpusPath, {
+    categories,
+    tags: tags.length > 0 ? tags : undefined,
+    includeClean: !parsed.booleans.has('no-clean'),
+  });
+  process.stdout.write(`Valid corpus (${loaded.sources.length} file(s), ${loaded.cases.length} case(s)):\n`);
+  for (const [cat, count] of Object.entries(loaded.byCategory).sort(([a], [b]) => a.localeCompare(b))) {
+    process.stdout.write(`  ${cat.padEnd(22)} ${count}\n`);
+  }
+  return 0;
+}
+
+async function cmdCrawl(parsed: ParsedArgs): Promise<number> {
+  const targetUrl = getOne(parsed, 'target') ?? 'http://127.0.0.1:8080';
+  const scope = getOne(parsed, 'scope');
+  const hardAllowlist = getList(parsed, 'allow-host');
+  const seeds = parsed.flags.get('seed') ?? [];
+  const maxPages = parseNumberFlag(parsed, 'max-pages', 25);
+  const maxDepth = parseNumberFlag(parsed, 'max-depth', 2);
+  const rps = parseNumberFlag(parsed, 'rps', 15);
+  const timeoutMs = parseNumberFlag(parsed, 'timeout-ms', 5000);
+
+  const surfaceMap = await crawlTargetSurfaces({
+    targetUrl,
+    safety: { scope, hardAllowlist },
+    seeds,
+    maxPages,
+    maxDepth,
+    rateLimitRps: rps,
+    timeoutMs,
+  });
+
+  const outJson = getOne(parsed, 'report-json') ?? getOne(parsed, 'out-json');
+  if (outJson) {
+    writeFileEnsuringDir(outJson, JSON.stringify(surfaceMap, null, 2) + '\n');
+  }
+
+  process.stdout.write(JSON.stringify(surfaceMap, null, 2) + '\n');
+  return 0;
+}
+
+async function cmdDiff(parsed: ParsedArgs): Promise<number> {
+  const currentPath = getOne(parsed, 'current');
+  const baselinePath = getOne(parsed, 'baseline');
+  if (!currentPath || !baselinePath) {
+    throw new Error('diff requires both --current <report.json> and --baseline <prev.json>.');
+  }
+  const current = readReportJson(currentPath);
+  const baseline = readReportJson(baselinePath);
+  const diff = diffReports(current, baseline);
+  current.diff = diff;
+
+  const outJson = getOne(parsed, 'out-json') ?? getOne(parsed, 'report-json');
+  const outMd = getOne(parsed, 'out-md') ?? getOne(parsed, 'report-md');
+  if (outJson) writeFileEnsuringDir(outJson, JSON.stringify(current, null, 2) + '\n');
+  if (outMd) writeFileEnsuringDir(outMd, renderMarkdownReport(current));
+
+  printSummaryTable(current);
+
+  if (parsed.booleans.has('ci')) {
+    const gate = evaluateCiGate(current, {
+      minBlockRate: parseNumberFlag(parsed, 'min-block-rate'),
+      maxFalsePositives: parseNumberFlag(parsed, 'max-false-positives', 0),
+      regressionTolerance: parseNumberFlag(parsed, 'regression-tolerance', 0),
+      failOnErrors: !parsed.booleans.has('allow-errors'),
+    });
+    if (!gate.passed) {
+      process.stderr.write('\nCI Gate FAILED:\n');
+      for (const f of gate.failures) {
+        process.stderr.write(`  - ${f}\n`);
+      }
+      return 1;
+    }
+    process.stdout.write('\nCI Gate PASSED.\n');
+  }
+  return 0;
+}
+
+async function cmdSelfTest(parsed: ParsedArgs): Promise<number> {
+  const corpusPath = getOne(parsed, 'corpus') ?? defaultCorpusDir();
+  const result = await runSelfTest(corpusPath);
+
+  const reportJson = getOne(parsed, 'report-json');
+  const reportMd = getOne(parsed, 'report-md');
+  if (reportJson) writeFileEnsuringDir(reportJson, JSON.stringify(result.report, null, 2) + '\n');
+  if (reportMd) writeFileEnsuringDir(reportMd, renderMarkdownReport(result.report));
+
+  process.stdout.write(
+    `Self-test against built-in mock WAF:\n` +
+      `  Expected misses:          ${result.expectedMisses.join(', ')}\n` +
+      `  Actual misses:            ${result.actualMisses.join(', ')}\n` +
+      `  Expected false positives: ${result.expectedFalsePositives.join(', ')}\n` +
+      `  Actual false positives:   ${result.actualFalsePositives.join(', ')}\n` +
+      `  Coverage crawl:           ${result.coverage.inputSurfacesCovered}/${result.coverage.inputSurfacesDiscovered} surfaces, ${result.coverage.formsDiscovered} form(s), ${result.coverage.skippedPaths.length} skipped\n` +
+      `  CI gate rejected gaps:    ${!result.ciGate.passed}\n`,
+  );
+
+  if (!result.passed) {
+    process.stderr.write('\nSelf-test FAILED:\n');
+    for (const diff of result.unexpectedDifferences) {
+      process.stderr.write(`  - ${diff}\n`);
+    }
+    return 1;
+  }
+  process.stdout.write('\nSelf-test PASSED: report identified every planted gap exactly.\n');
+  return 0;
+}
+
+async function cmdRun(parsed: ParsedArgs): Promise<number> {
+  const targetUrl = getOne(parsed, 'target') ?? 'http://127.0.0.1:8080';
+  const corpusPath = getOne(parsed, 'corpus') ?? defaultCorpusDir();
+  const categories = parseCategories(getList(parsed, 'categories'));
+  const tags = getList(parsed, 'tags');
+  const transforms = getList(parsed, 'transforms');
+  const scope = getOne(parsed, 'scope');
+  const hardAllowlist = getList(parsed, 'allow-host');
+  const dryRun = parsed.booleans.has('dry-run');
+  const quiet = parsed.booleans.has('quiet');
+  const useXff = parsed.booleans.has('use-xff');
+
+  const loaded = loadCorpus(corpusPath, {
+    categories,
+    tags: tags.length > 0 ? tags : undefined,
+    includeClean: !parsed.booleans.has('no-clean'),
+  });
+
+  let coverage: CoverageSummary | undefined;
+  let allCases = [...loaded.cases];
+
+  if (parsed.booleans.has('crawl')) {
+    const seeds = parsed.flags.get('seed') ?? [];
+    const surfaceMap = await crawlTargetSurfaces({
+      targetUrl,
+      safety: { scope, hardAllowlist },
+      seeds,
+      maxPages: parseNumberFlag(parsed, 'max-pages', 25),
+      maxDepth: parseNumberFlag(parsed, 'max-depth', 2),
+      rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
+      timeoutMs: parseNumberFlag(parsed, 'timeout-ms', 5000),
+      seedsOnly: dryRun,
+    });
+    const attackCats = categories
+      ? categories.filter((c): c is AttackCategory => (ATTACK_CATEGORIES as readonly string[]).includes(c))
+      : undefined;
+    const mapped = generateCasesFromSurfaceMap(surfaceMap, { categories: attackCats });
+    coverage = mapped.summary;
+    allCases = [...allCases, ...mapped.cases];
+  }
+
+  const expanded = generateVariations(allCases, {
+    enabled: !parsed.booleans.has('no-variations'),
+    transforms: transforms.length > 0 ? transforms : undefined,
+    includeComposed: !parsed.booleans.has('no-composed'),
+    includeCleanVariations: parsed.booleans.has('include-clean-variations'),
+    maxPerCase: parseNumberFlag(parsed, 'max-variations'),
+  });
+
+  const execution = await runTestCases(expanded, {
+    targetUrl,
+    safety: { scope, hardAllowlist },
+    concurrency: parseNumberFlag(parsed, 'concurrency', 4),
+    rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
+    timeoutMs: parseNumberFlag(parsed, 'timeout-ms', 5000),
+    dryRun,
+    useXff,
+    verdictOptions: {
+      treat429AsBlocked: parsed.booleans.has('allow-429-as-blocked'),
+      allow404AsAllowed: !parsed.booleans.has('strict-404'),
+    },
+    onProgress: quiet
+      ? undefined
+      : (done, total, latest) => {
+          if (!latest.passed && !dryRun) {
+            process.stdout.write(
+              `[${done}/${total}] FAIL (${latest.failureKind}) ${latest.id} -> HTTP ${latest.statusCode ?? 'ERR'}\n`,
+            );
+          } else if (done % 50 === 0 || done === total) {
+            process.stdout.write(`[${done}/${total}] processed...\n`);
+          }
+        },
+  });
+
+  const report = buildReport(execution, { coverage });
+
+  const baselinePath = getOne(parsed, 'baseline');
+  if (baselinePath) {
+    const baseline = readReportJson(baselinePath);
+    report.diff = diffReports(report, baseline);
+  }
+
+  const reportJson = getOne(parsed, 'report-json');
+  const reportMd = getOne(parsed, 'report-md');
+  if (reportJson) {
+    writeFileEnsuringDir(reportJson, JSON.stringify(report, null, 2) + '\n');
+  }
+  if (reportMd) {
+    writeFileEnsuringDir(reportMd, renderMarkdownReport(report));
+  }
+
+  printSummaryTable(report);
+
+  if (reportJson) process.stdout.write(`JSON report written to ${path.resolve(reportJson)}\n`);
+  if (reportMd) process.stdout.write(`Markdown report written to ${path.resolve(reportMd)}\n`);
+
+  if (parsed.booleans.has('ci')) {
+    const gate = evaluateCiGate(report, {
+      minBlockRate: parseNumberFlag(parsed, 'min-block-rate'),
+      maxFalsePositives: parseNumberFlag(parsed, 'max-false-positives', 0),
+      regressionTolerance: parseNumberFlag(parsed, 'regression-tolerance', 0),
+      failOnErrors: !parsed.booleans.has('allow-errors'),
+    });
+    if (!gate.passed) {
+      process.stderr.write('\nCI Gate FAILED:\n');
+      for (const f of gate.failures) {
+        process.stderr.write(`  - ${f}\n`);
+      }
+      return 1;
+    }
+    process.stdout.write('\nCI Gate PASSED.\n');
+  }
+
+  return 0;
+}
+
+async function main(): Promise<void> {
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.booleans.has('help')) {
+    printHelp();
+    process.exit(0);
+  }
+
+  let code = 0;
+  switch (parsed.command) {
+    case 'run':
+      code = await cmdRun(parsed);
+      break;
+    case 'validate':
+      code = await cmdValidate(parsed);
+      break;
+    case 'crawl':
+      code = await cmdCrawl(parsed);
+      break;
+    case 'diff':
+      code = await cmdDiff(parsed);
+      break;
+    case 'selftest':
+      code = await cmdSelfTest(parsed);
+      break;
+    default:
+      throw new Error(`Unknown command "${parsed.command}". Run with --help for usage.`);
+  }
+  process.exit(code);
+}
+
+main().catch((err: unknown) => {
+  if (err instanceof SafetyRefusalError) {
+    process.stderr.write(`Safety refusal: ${err.message}\n`);
+    process.exit(2);
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  process.stderr.write(`Error: ${message}\n`);
+  process.exit(2);
+});
