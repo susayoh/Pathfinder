@@ -6,9 +6,12 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import {
   ALL_CATEGORIES,
+  type BrainConnectionTestRequest,
+  type BrainConnectionTestResult,
   type CorpusPayload,
   type DesktopSettings,
   type LiveRunEvent,
+  type PathfinderEvent,
   type PathfinderReport,
   type RegressionDiff,
   type RunConfig,
@@ -36,6 +39,16 @@ const DEFAULT_SETTINGS: DesktopSettings = {
     sessionConfigPath: '',
     scopeFilePath: '',
     allowHost: '',
+    reconEnabled: false,
+    reconPorts: 'top-1000',
+    reconServiceChecks: true,
+    brainEnabled: false,
+    brainProvider: 'ollama',
+    brainModel: 'qwen2.5:7b',
+    brainBaseUrl: '',
+    brainBudget: 30,
+    brainRounds: 1,
+    brainAllowDestructive: false,
   },
 };
 
@@ -190,6 +203,34 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
     if (config.allowHost.trim()) {
       args.push('--allow-host', config.allowHost.trim());
     }
+    if (config.brainEnabled) {
+      args.push('--brain');
+      if (config.brainProvider.trim()) {
+        args.push('--brain-provider', config.brainProvider.trim());
+      }
+      if (config.brainModel.trim()) {
+        args.push('--brain-model', config.brainModel.trim());
+      }
+      if (config.brainBaseUrl.trim()) {
+        args.push('--brain-url', config.brainBaseUrl.trim());
+      }
+      if (config.brainBudget > 0) {
+        args.push('--brain-budget', String(config.brainBudget));
+      }
+      if (config.brainRounds > 0) {
+        args.push('--brain-rounds', String(config.brainRounds));
+      }
+      if (config.brainAllowDestructive) {
+        args.push('--brain-allow-destructive');
+      }
+    }
+    if (config.reconEnabled) {
+      args.push('--recon', '--recon-ports', config.reconPorts || 'top-1000');
+      if (!config.reconServiceChecks) {
+        args.push('--no-recon-checks');
+      }
+    }
+    args.push('--events');
   }
 
   emitEvent({
@@ -201,32 +242,90 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
     message: config.mode === 'mock-waf' ? 'Starting built-in mock-WAF self-test...' : `Launching Pathfinder against ${config.targetUrl}...`,
   });
 
+  let sawLiveCases = false;
+
   await new Promise<void>((resolve, reject) => {
     const child = spawn(process.execPath, [cliPath, ...args], {
       cwd: repoDir,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeChild = child;
+    let stdoutBuf = '';
     let stderrBuf = '';
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      for (const line of text.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const progressMatch = trimmed.match(/\[?(\d+)\s*\/\s*(\d+)\]?\s*(PASS|MISS|FP|FAIL|ERROR|429)?\s*(.*)/i);
-        if (progressMatch) {
-          const completed = Number(progressMatch[1]);
-          const total = Number(progressMatch[2]);
-          emitEvent({
-            type: 'phase',
-            runId,
-            phase: 'running',
-            completed,
-            total,
-            message: trimmed,
-          });
+    const handleStdoutLine = (rawLine: string): void => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) return;
+
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed) as Partial<PathfinderEvent>;
+          if (parsed && typeof parsed.type === 'string' && typeof parsed.ts === 'string') {
+            const ev = parsed as PathfinderEvent;
+            emitEvent({ type: 'graph', runId, graphEvent: ev });
+            if (ev.type === 'case:result' && ev.actualOutcome !== 'skipped') {
+              sawLiveCases = true;
+              emitEvent({
+                type: 'case',
+                runId,
+                completed: ev.completed,
+                total: ev.total,
+                item: {
+                  id: ev.id,
+                  name: ev.name,
+                  category: ev.category,
+                  variationLabel: ev.variationLabel,
+                  expectedVerdict: ev.expectedVerdict,
+                  actualOutcome: ev.actualOutcome,
+                  passed: ev.passed,
+                  failureKind: ev.failureKind,
+                  statusCode: ev.statusCode,
+                  latencyMs: ev.latencyMs,
+                },
+              });
+            } else if (ev.type === 'route:discovered' && ev.source === 'crawl') {
+              emitEvent({
+                type: 'phase',
+                runId,
+                phase: 'crawling',
+                message: `Discovered route ${ev.method} ${ev.path}`,
+              });
+            } else if (ev.type === 'followup:start') {
+              emitEvent({
+                type: 'phase',
+                runId,
+                phase: 'followup',
+                message: `Follow-up check: ${ev.ruleLabel}`,
+              });
+            }
+            return;
+          }
+        } catch {
+          // Fall through to plain-text progress parsing
         }
+      }
+
+      const progressMatch = trimmed.match(/\[?(\d+)\s*\/\s*(\d+)\]?\s*(PASS|MISS|FP|FAIL|ERROR|429)?\s*(.*)/i);
+      if (progressMatch) {
+        const completed = Number(progressMatch[1]);
+        const total = Number(progressMatch[2]);
+        emitEvent({
+          type: 'phase',
+          runId,
+          phase: 'running',
+          completed,
+          total,
+          message: trimmed,
+        });
+      }
+    };
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBuf += chunk.toString('utf8');
+      const lines = stdoutBuf.split('\n');
+      stdoutBuf = lines.pop() ?? '';
+      for (const line of lines) {
+        handleStdoutLine(line);
       }
     });
 
@@ -241,6 +340,10 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
 
     child.on('exit', () => {
       activeChild = null;
+      if (stdoutBuf.trim()) {
+        handleStdoutLine(stdoutBuf);
+        stdoutBuf = '';
+      }
       if (fs.existsSync(outReport)) {
         resolve();
       } else {
@@ -262,27 +365,29 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
     }
   }
 
-  // Stream parsed results so the Live Run view shows exact per-case verdicts
-  for (let i = 0; i < report.results.length; i++) {
-    const r = report.results[i]!;
-    emitEvent({
-      type: 'case',
-      runId,
-      completed: i + 1,
-      total: report.results.length,
-      item: {
-        id: r.id,
-        name: r.name,
-        category: r.category as TestCategory,
-        variationLabel: r.variationLabel,
-        expectedVerdict: r.expectedVerdict,
-        actualOutcome: r.actualOutcome,
-        passed: r.passed,
-        failureKind: r.failureKind,
-        statusCode: r.statusCode,
-        latencyMs: r.latencyMs,
-      },
-    });
+  // Fallback replay for modes without --events (e.g., mock-waf selftest)
+  if (!sawLiveCases) {
+    for (let i = 0; i < report.results.length; i++) {
+      const r = report.results[i]!;
+      emitEvent({
+        type: 'case',
+        runId,
+        completed: i + 1,
+        total: report.results.length,
+        item: {
+          id: r.id,
+          name: r.name,
+          category: r.category as TestCategory,
+          variationLabel: r.variationLabel,
+          expectedVerdict: r.expectedVerdict,
+          actualOutcome: r.actualOutcome,
+          passed: r.passed,
+          failureKind: r.failureKind,
+          statusCode: r.statusCode,
+          latencyMs: r.latencyMs,
+        },
+      });
+    }
   }
 
   const entry: RunHistoryEntry = {
@@ -317,7 +422,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 1080,
     minHeight: 700,
-    backgroundColor: '#0A0D12',
+    backgroundColor: '#0A0A0A',
     title: 'Pathfinder — WAF Regression Harness',
     autoHideMenuBar: true,
     webPreferences: {
@@ -381,6 +486,31 @@ function registerIpc(): void {
     const settings = loadSettings();
     const lib = await importPathfinderLib(path.resolve(settings.pathfinderRepoPath));
     return lib.diffReports(current, previous) as RegressionDiff;
+  });
+  ipcMain.handle('brain:test', async (_e, req: BrainConnectionTestRequest): Promise<BrainConnectionTestResult> => {
+    const settings = loadSettings();
+    const lib = await importPathfinderLib(path.resolve(settings.pathfinderRepoPath));
+    try {
+      const cfg = lib.resolveBrainConfig({
+        preset: req.provider || 'ollama',
+        model: req.model?.trim() || undefined,
+        baseUrl: req.baseUrl?.trim() || undefined,
+      });
+      return (await lib.testBrainConnection(cfg)) as BrainConnectionTestResult;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        status: 'error',
+        provider: req.provider || 'ollama',
+        model: req.model || '',
+        endpoint: req.baseUrl || '',
+        latencyMs: 0,
+        message,
+        requiresApiKey: false,
+        apiKeyPresent: false,
+      };
+    }
   });
 }
 

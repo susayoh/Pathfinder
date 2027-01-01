@@ -1,0 +1,23 @@
+# Example optional LLM Brain configuration for Pathfinder.
+# Copy to brain.local.yaml and NEVER commit real API keys.
+# API keys are always read from environment variables only.
+schemaVersion: "1.0.0"
+
+# Provider: openai-compatible | ollama | anthropic | gemini
+# Or use a preset: openai | openrouter | nim | lmstudio | llamacpp | vllm | together | groq | deepseek | mistral | xai | ollama | anthropic | gemini
+preset: "ollama"
+# baseUrl: "http://127.0.0.1:11434"
+model: "qwen2.5:7b"
+
+# For hosted providers, specify the ENV VAR NAME (never a literal key):
+# preset: "openrouter"
+# model: "meta-llama/llama-3.3-70b-instruct:free"
+# apiKeyEnv: "OPENROUTER_API_KEY"
+
+budget: 30
+rounds: 1
+timeoutMs: 30000
+temperature: 0.1
+maxTokens: 2048
+allowDestructive: false
+maxMalformedRetries: 2

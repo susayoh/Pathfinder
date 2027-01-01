@@ -269,6 +269,8 @@ export interface PathfinderReport {
     byKind: Record<string, number>;
   };
   followUps?: FollowUpResult[];
+  brainSummary?: BrainReportSummary;
+  recon?: ReconReport;
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];
   unexpectedStatuses: ExecutedCaseResult[];
@@ -276,6 +278,152 @@ export interface PathfinderReport {
   errors: ExecutedCaseResult[];
   diff?: RegressionDiff;
   results: ExecutedCaseResult[];
+}
+
+export interface BrainProposalRecord {
+  id: string;
+  round: number;
+  method: string;
+  path: string;
+  category: TestCategory;
+  expectedVerdict: 'blocked' | 'allowed';
+  rationale: string;
+  expectedSignal: string;
+  statusCode?: number;
+  actualOutcome: ExecutedCaseResult['actualOutcome'];
+  passed: boolean;
+  failureKind: string | null;
+  severityLevel?: SeverityLevel;
+  modelGenerated: true;
+  errorSignatures?: string[];
+  reflectionContexts?: string[];
+  timingSlower?: boolean;
+}
+
+export interface BrainDroppedRecord {
+  round: number;
+  method: string;
+  path: string;
+  category: TestCategory;
+  rationale: string;
+  reasonCode: string;
+  reason: string;
+}
+
+export interface BrainReportSummary {
+  enabled: true;
+  status: 'completed' | 'skipped' | 'error';
+  provider: string;
+  preset?: string;
+  model: string;
+  endpoint: string;
+  budget: number;
+  roundsConfigured: number;
+  roundsCompleted: number;
+  proposalsGenerated: number;
+  proposalsApproved: number;
+  proposalsExecuted: number;
+  proposalsDropped: number;
+  malformedRetries: number;
+  findingsProduced: number;
+  budgetExhausted: boolean;
+  error?: string;
+  records: BrainProposalRecord[];
+  dropped: BrainDroppedRecord[];
+}
+
+export type BrainConnectionStatus = 'ok' | 'model-missing' | 'auth-error' | 'unreachable' | 'error';
+
+export interface BrainConnectionTestRequest {
+  provider: string;
+  model: string;
+  baseUrl?: string;
+}
+
+export interface BrainConnectionTestResult {
+  ok: boolean;
+  status: BrainConnectionStatus;
+  provider: string;
+  preset?: string;
+  model: string;
+  endpoint: string;
+  latencyMs: number;
+  message: string;
+  installedModels?: string[];
+  modelInstalled?: boolean;
+  pullCommand?: string;
+  apiKeyEnv?: string;
+  requiresApiKey: boolean;
+  apiKeyPresent: boolean;
+  statusCode?: number;
+}
+
+export type ReconPortPreset = 'top-100' | 'top-1000' | 'full';
+
+export interface ReconPortResult {
+  port: number;
+  state: 'open' | 'closed' | 'filtered';
+  latencyMs: number;
+  errorCode?: string;
+}
+
+export interface ReconServiceFingerprint {
+  port: number;
+  service: string;
+  product?: string;
+  version?: string;
+  banner: string;
+  confidence: 'high' | 'medium' | 'low';
+  tls?: boolean;
+  http?: {
+    statusCode: number;
+    server?: string;
+    poweredBy?: string;
+    title?: string;
+    url: string;
+  };
+}
+
+export interface ReconExposureFinding {
+  id: string;
+  check: string;
+  port: number;
+  service: string;
+  severity: SeverityLevel;
+  title: string;
+  evidence: string;
+  remediation: string;
+  url?: string;
+}
+
+export interface ReconReport {
+  schemaVersion: string;
+  tool: string;
+  generatedAt: string;
+  target: string;
+  host: string;
+  isLoopback: boolean;
+  authorizedBy: 'loopback-default' | 'scope+allowlist';
+  scopeOwner?: string;
+  preset: string;
+  durationMs: number;
+  portsScanned: number;
+  openPorts: ReconPortResult[];
+  closedCount: number;
+  filteredCount: number;
+  services: ReconServiceFingerprint[];
+  httpUrls: string[];
+  exposures: ReconExposureFinding[];
+  excludedChecks: string[];
+  summary: {
+    openCount: number;
+    closedCount: number;
+    filteredCount: number;
+    servicesIdentified: number;
+    httpServices: number;
+    exposuresCount: number;
+    severityCounts: Record<SeverityLevel, number>;
+  };
 }
 
 export interface RunConfig {
@@ -296,6 +444,16 @@ export interface RunConfig {
   sessionConfigPath: string;
   scopeFilePath: string;
   allowHost: string;
+  reconEnabled: boolean;
+  reconPorts: ReconPortPreset;
+  reconServiceChecks: boolean;
+  brainEnabled: boolean;
+  brainProvider: string;
+  brainModel: string;
+  brainBaseUrl: string;
+  brainBudget: number;
+  brainRounds: number;
+  brainAllowDestructive: boolean;
 }
 
 export interface StreamedCaseItem {
@@ -311,14 +469,208 @@ export interface StreamedCaseItem {
   latencyMs: number;
 }
 
+export interface GraphEventRequest {
+  method: string;
+  rawPath: string;
+  headers?: RawHeader[];
+  body?: string;
+  transport?: string;
+}
+
+export type PathfinderEvent =
+  | {
+      type: 'run:start';
+      ts: string;
+      target: string;
+      dryRun: boolean;
+      totalPlanned: number;
+    }
+  | {
+      type: 'route:discovered';
+      ts: string;
+      method: string;
+      path: string;
+      source: 'seed' | 'crawl' | 'corpus';
+      parentRoute?: string;
+      params?: string[];
+      skipped?: boolean;
+      skipReason?: string;
+    }
+  | {
+      type: 'case:start';
+      ts: string;
+      id: string;
+      baseCaseId: string;
+      name: string;
+      category: TestCategory;
+      variationId: string;
+      variationLabel: string;
+      expectedVerdict: 'blocked' | 'allowed';
+      route: string;
+      request: GraphEventRequest;
+    }
+  | {
+      type: 'case:result';
+      ts: string;
+      completed: number;
+      total: number;
+      id: string;
+      baseCaseId: string;
+      name: string;
+      category: TestCategory;
+      variationId: string;
+      variationLabel: string;
+      expectedVerdict: 'blocked' | 'allowed';
+      actualOutcome: 'blocked' | 'allowed' | 'rate-limited' | 'error' | 'unexpected-status' | 'skipped';
+      passed: boolean;
+      failureKind: string | null;
+      reason: string;
+      statusCode?: number;
+      latencyMs: number;
+      route: string;
+      request: GraphEventRequest;
+      bodyPreview?: string;
+    }
+  | {
+      type: 'finding';
+      ts: string;
+      id: string;
+      caseId: string;
+      baseCaseId: string;
+      name: string;
+      category: TestCategory;
+      failureKind: 'miss' | 'false-positive';
+      severityLevel?: SeverityLevel;
+      severityScore?: number;
+      severityReasons?: string[];
+      statusCode?: number;
+      reason: string;
+      notes?: string;
+      route: string;
+      request: GraphEventRequest;
+      bodyPreview?: string;
+    }
+  | {
+      type: 'followup:start';
+      ts: string;
+      id: string;
+      parentCaseId: string;
+      ruleId: string;
+      ruleLabel: string;
+      kind: 'stored-reflection' | 'sibling-path' | 'benign-control';
+      route: string;
+      reason: string;
+      request: GraphEventRequest;
+    }
+  | {
+      type: 'followup:result';
+      ts: string;
+      id: string;
+      parentCaseId: string;
+      ruleId: string;
+      ruleLabel: string;
+      kind: 'stored-reflection' | 'sibling-path' | 'benign-control';
+      statusCode?: number;
+      latencyMs: number;
+      confirmed: boolean;
+      summary: string;
+      route: string;
+      request: GraphEventRequest;
+    }
+  | {
+      type: 'brain:proposal';
+      ts: string;
+      id: string;
+      parentId?: string;
+      category: TestCategory;
+      title: string;
+      rationale: string;
+      route?: string;
+      variationChain?: string;
+      status: 'proposed' | 'accepted' | 'rejected' | 'budget-exhausted';
+      request?: GraphEventRequest;
+    }
+  | {
+      type: 'budget:exhausted';
+      ts: string;
+      id: string;
+      scope: 'retry' | 'followup';
+      parentId?: string;
+      route?: string;
+      reason: string;
+    }
+  | {
+      type: 'recon:start';
+      ts: string;
+      host: string;
+      preset: string;
+      totalPorts: number;
+    }
+  | {
+      type: 'recon:port';
+      ts: string;
+      host: string;
+      port: number;
+      state: 'open' | 'closed' | 'filtered';
+      latencyMs: number;
+    }
+  | {
+      type: 'recon:service';
+      ts: string;
+      host: string;
+      port: number;
+      service: string;
+      product?: string;
+      version?: string;
+      banner: string;
+      confidence: 'high' | 'medium' | 'low';
+      url?: string;
+    }
+  | {
+      type: 'recon:exposure';
+      ts: string;
+      id: string;
+      host: string;
+      port: number;
+      service: string;
+      check: string;
+      severity: SeverityLevel;
+      title: string;
+      evidence: string;
+      remediation: string;
+      url?: string;
+    }
+  | {
+      type: 'recon:complete';
+      ts: string;
+      host: string;
+      durationMs: number;
+      openCount: number;
+      closedCount: number;
+      filteredCount: number;
+      exposuresCount: number;
+    }
+  | {
+      type: 'run:complete';
+      ts: string;
+      durationMs: number;
+      totalCases: number;
+      attacksBlocked: number;
+      attacksMissed: number;
+      falsePositives: number;
+      rateLimited: number;
+      errors: number;
+    };
+
 export interface LiveRunEvent {
-  type: 'phase' | 'case' | 'complete' | 'error';
+  type: 'phase' | 'case' | 'graph' | 'complete' | 'error';
   runId: string;
   phase?: 'starting' | 'crawling' | 'running' | 'followup' | 'completed' | 'failed';
   message?: string;
   completed?: number;
   total?: number;
   item?: StreamedCaseItem;
+  graphEvent?: PathfinderEvent;
   entry?: RunHistoryEntry;
 }
 
@@ -346,6 +698,7 @@ export interface PathfinderDesktopApi {
   deleteHistory(id: string): Promise<RunHistoryEntry[]>;
   clearHistory(): Promise<RunHistoryEntry[]>;
   diffReports(current: PathfinderReport, previous: PathfinderReport): Promise<RegressionDiff>;
+  testBrainConnection(req: BrainConnectionTestRequest): Promise<BrainConnectionTestResult>;
   onRunEvent(callback: (event: LiveRunEvent) => void): () => void;
 }
 

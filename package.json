@@ -20,6 +20,7 @@
     "data",
     "scope.example.yaml",
     "session.example.yaml",
+    "brain.example.yaml",
     "README.md",
     "LICENSE"
   ],

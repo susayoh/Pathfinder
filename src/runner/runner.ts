@@ -36,6 +36,7 @@ import {
   type SessionManager,
   type SessionManagerStats,
 } from '../session/manager.js';
+import { nowEventTs, normalizeRouteFromPath, type PathfinderEventSink } from './events.js';
 import { sendRequest, type HttpSendResult } from './http-client.js';
 import { AsyncRateLimiter } from './rate-limiter.js';
 import { enforceTargetSafety, type TargetSafetyOptions, type VerifiedTarget } from './safety.js';
@@ -184,6 +185,8 @@ export interface RunnerOptions {
   followUpBudget?: number;
   verdictOptions?: VerdictOptions;
   onProgress?: (completed: number, total: number, latest: ExecutedCaseResult) => void;
+  /** Optional structured JSON-lines event sink for live exploration graphs (--events). */
+  onEvent?: PathfinderEventSink;
 }
 
 export interface RunExecutionOutput {
@@ -264,6 +267,15 @@ export async function runTestCases(
     ? (options.errorSignatures ?? loadErrorSignatures())
     : undefined;
 
+  const emit = options.onEvent;
+  emit?.({
+    type: 'run:start',
+    ts: startedAt,
+    target: target.url.origin,
+    dryRun,
+    totalPlanned: cases.length,
+  });
+
   if (dryRun) {
     const results: ExecutedCaseResult[] = cases.map((tc, idx) => {
       const headers = options.useXff
@@ -297,6 +309,17 @@ export async function runTestCases(
     });
 
     const finishedAtMs = Date.now();
+    emit?.({
+      type: 'run:complete',
+      ts: new Date(finishedAtMs).toISOString(),
+      durationMs: finishedAtMs - startedAtMs,
+      totalCases: results.length,
+      attacksBlocked: 0,
+      attacksMissed: 0,
+      falsePositives: 0,
+      rateLimited: 0,
+      errors: 0,
+    });
     return {
       target,
       dryRun: true,
@@ -477,6 +500,18 @@ export async function runTestCases(
         appliedBackoffMs = computeBackoffMs(response, retryBackoffMs, rateLimitHits);
         limiter.backoff(appliedBackoffMs);
         stoppedReason = 'rate-limited';
+        emit?.({
+          type: 'brain:proposal',
+          ts: nowEventTs(),
+          id: `retry:${tc.id}:${candidate.chainId}`,
+          parentId: tc.id,
+          category: tc.baseCase.category,
+          title: `Retry transform: ${candidate.chainLabel}`,
+          rationale: `Halted due to rate-limit/ban (HTTP ${response.statusCode ?? 'ERR'}).`,
+          route: normalizeRouteFromPath(candidate.request.rawPath),
+          variationChain: candidate.chainId,
+          status: 'rejected',
+        });
         break;
       }
 
@@ -485,6 +520,28 @@ export async function runTestCases(
         break;
       }
 
+      emit?.({
+        type: 'brain:proposal',
+        ts: nowEventTs(),
+        id: `retry:${tc.id}:${candidate.chainId}`,
+        parentId: tc.id,
+        category: tc.baseCase.category,
+        title: `Retry transform: ${candidate.chainLabel}`,
+        rationale: flipped
+          ? `Transform chain flipped verdict from ${initialOutcome} to ${retryVerdict.actualOutcome}.`
+          : `Attempted transform chain (${candidate.chainLabel}) -> HTTP ${response.statusCode ?? 'ERR'}.`,
+        route: normalizeRouteFromPath(candidate.request.rawPath),
+        variationChain: candidate.chainId,
+        status: flipped ? 'accepted' : 'rejected',
+        request: {
+          method: candidate.request.method,
+          rawPath: candidate.request.rawPath,
+          headers: storedRetryHeaders,
+          body: candidate.request.body,
+          transport: candidate.request.transport,
+        },
+      });
+
       if (flipped) {
         flippedByChain = candidate.chainId;
         flippedStatusCode = response.statusCode;
@@ -492,6 +549,18 @@ export async function runTestCases(
         stoppedReason = 'verdict-flipped';
         break;
       }
+    }
+
+    if (stoppedReason === 'budget-exhausted') {
+      emit?.({
+        type: 'budget:exhausted',
+        ts: nowEventTs(),
+        id: `budget:retry:${tc.id}`,
+        scope: 'retry',
+        parentId: tc.id,
+        route: normalizeRouteFromPath(tc.request.rawPath),
+        reason: `Retry budget (${retryBudget}) exhausted for ${tc.id}.`,
+      });
     }
 
     return {
@@ -529,6 +598,27 @@ export async function runTestCases(
         ...(session ? session.getRequestHeaders(reqUrl) : []),
       ];
       const observedGen = session?.getGeneration() ?? 0;
+
+      const caseRoute = normalizeRouteFromPath(tc.request.rawPath);
+      emit?.({
+        type: 'case:start',
+        ts: nowEventTs(),
+        id: tc.id,
+        baseCaseId: tc.baseCase.id,
+        name: tc.baseCase.name,
+        category: tc.baseCase.category,
+        variationId: tc.variationId,
+        variationLabel: tc.variationLabel,
+        expectedVerdict: tc.baseCase.expectedVerdict,
+        route: caseRoute,
+        request: {
+          method: tc.request.method,
+          rawPath: tc.request.rawPath,
+          headers: options.sessionManager ? redactRequestHeaders(tc.request.headers) : tc.request.headers,
+          body: tc.request.body,
+          transport: tc.request.transport,
+        },
+      });
 
       let response = await sendRequest(target, tc.request, {
         timeoutMs,
@@ -665,6 +755,46 @@ export async function runTestCases(
 
       results[idx] = item;
       completed += 1;
+      emit?.({
+        type: 'case:result',
+        ts: nowEventTs(),
+        completed,
+        total: cases.length,
+        id: item.id,
+        baseCaseId: item.baseCaseId,
+        name: item.name,
+        category: item.category,
+        variationId: item.variationId,
+        variationLabel: item.variationLabel,
+        expectedVerdict: item.expectedVerdict,
+        actualOutcome: item.actualOutcome,
+        passed: item.passed,
+        failureKind: item.failureKind,
+        reason: item.reason,
+        statusCode: item.statusCode,
+        latencyMs: item.latencyMs,
+        route: caseRoute,
+        request: item.request,
+        bodyPreview: item.bodyPreview,
+      });
+      if (item.failureKind === 'miss' || item.failureKind === 'false-positive') {
+        emit?.({
+          type: 'finding',
+          ts: nowEventTs(),
+          id: `finding:${item.id}`,
+          caseId: item.id,
+          baseCaseId: item.baseCaseId,
+          name: item.name,
+          category: item.category,
+          failureKind: item.failureKind,
+          statusCode: item.statusCode,
+          reason: item.reason,
+          notes: item.notes,
+          route: caseRoute,
+          request: item.request,
+          bodyPreview: item.bodyPreview,
+        });
+      }
       options.onProgress?.(completed, cases.length, item);
     }
   }
@@ -702,10 +832,39 @@ export async function runTestCases(
           }
           if (collected.length >= budget) {
             budgetExhausted = true;
+            emit?.({
+              type: 'budget:exhausted',
+              ts: nowEventTs(),
+              id: `budget:followup:${parent.id}`,
+              scope: 'followup',
+              parentId: parent.id,
+              route: normalizeRouteFromPath(planned.request.rawPath),
+              reason: `Follow-up budget (${budget}) exhausted before ${planned.ruleLabel}.`,
+            });
             parent.followUps = parentFollowUps.length > 0 ? parentFollowUps : undefined;
             break outer;
           }
           seenFollowUps.add(dedupKey);
+
+          const fuId = `fu-${seq + 1}`;
+          emit?.({
+            type: 'followup:start',
+            ts: nowEventTs(),
+            id: fuId,
+            parentCaseId: parent.id,
+            ruleId: planned.ruleId,
+            ruleLabel: planned.ruleLabel,
+            kind: planned.kind,
+            route: normalizeRouteFromPath(planned.request.rawPath),
+            reason: planned.reason,
+            request: {
+              method: planned.request.method,
+              rawPath: planned.request.rawPath,
+              headers: planned.request.headers,
+              body: planned.request.body,
+              transport: planned.request.transport,
+            },
+          });
 
           await limiter.acquire();
           const extraHeaders: RawHeader[] = options.useXff
@@ -779,6 +938,21 @@ export async function runTestCases(
           collected.push(fu);
           parentFollowUps.push(fu);
           byKind[fu.kind] = (byKind[fu.kind] ?? 0) + 1;
+          emit?.({
+            type: 'followup:result',
+            ts: nowEventTs(),
+            id: fu.id,
+            parentCaseId: fu.parentCaseId,
+            ruleId: fu.ruleId,
+            ruleLabel: fu.ruleLabel,
+            kind: fu.kind,
+            statusCode: fu.statusCode,
+            latencyMs: fu.latencyMs,
+            confirmed: fu.confirmed,
+            summary: fu.summary,
+            route: normalizeRouteFromPath(fu.request.rawPath),
+            request: fu.request,
+          });
         }
       }
       if (parentFollowUps.length > 0) {
@@ -799,6 +973,17 @@ export async function runTestCases(
   }
 
   const finishedAtMs = Date.now();
+  emit?.({
+    type: 'run:complete',
+    ts: new Date(finishedAtMs).toISOString(),
+    durationMs: finishedAtMs - startedAtMs,
+    totalCases: results.length,
+    attacksBlocked: results.filter((r) => r.expectedVerdict === 'blocked' && r.actualOutcome === 'blocked').length,
+    attacksMissed: results.filter((r) => r.failureKind === 'miss').length,
+    falsePositives: results.filter((r) => r.failureKind === 'false-positive').length,
+    rateLimited: results.filter((r) => r.actualOutcome === 'rate-limited').length,
+    errors: results.filter((r) => r.actualOutcome === 'error').length,
+  });
   return {
     target,
     dryRun: false,

@@ -1,3 +1,4 @@
+import { nowEventTs, type PathfinderEventSink } from '../runner/events.js';
 import { sendRequest } from '../runner/http-client.js';
 import { AsyncRateLimiter } from '../runner/rate-limiter.js';
 import { assertSameOrigin, enforceTargetSafety, type TargetSafetyOptions } from '../runner/safety.js';
@@ -45,6 +46,8 @@ export interface CrawlOptions {
   seedsOnly?: boolean;
   /** Optional authenticated session manager providing cookies/Authorization headers. */
   sessionManager?: SessionManager;
+  /** Optional structured event sink for live exploration graphs (--events). */
+  onEvent?: PathfinderEventSink;
 }
 
 const DEFAULT_SKIP_PATTERNS: readonly RegExp[] = [
@@ -88,7 +91,9 @@ export async function crawlTargetSurfaces(options: CrawlOptions): Promise<Surfac
 
   const queue: Array<{ url: URL; depth: number }> = [];
 
-  const enqueue = (rawRef: string, base: URL, depth: number, source: 'crawl' | 'seed') => {
+  const emit = options.onEvent;
+
+  const enqueue = (rawRef: string, base: URL, depth: number, source: 'crawl' | 'seed', parentRoute?: string) => {
     let resolved: URL;
     try {
       resolved = new URL(rawRef, base);
@@ -97,9 +102,20 @@ export async function crawlTargetSurfaces(options: CrawlOptions): Promise<Surfac
     }
     if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return;
     if (resolved.origin !== target.url.origin) {
+      const reason = 'Cross-origin URL ignored by same-origin guard';
       skippedMap.set(resolved.href, {
         path: resolved.href,
-        reason: 'Cross-origin URL ignored by same-origin guard',
+        reason,
+      });
+      emit?.({
+        type: 'route:discovered',
+        ts: nowEventTs(),
+        method: 'GET',
+        path: resolved.href,
+        source,
+        parentRoute,
+        skipped: true,
+        skipReason: reason,
       });
       return;
     }
@@ -109,15 +125,39 @@ export async function crawlTargetSurfaces(options: CrawlOptions): Promise<Surfac
     const skipReason = shouldSkipPath(pathname, skipPatterns);
     if (skipReason) {
       skippedMap.set(pathname, { path: pathname, reason: skipReason });
+      emit?.({
+        type: 'route:discovered',
+        ts: nowEventTs(),
+        method: 'GET',
+        path: pathname,
+        source,
+        parentRoute,
+        skipped: true,
+        skipReason,
+      });
       return;
     }
 
+    const isNewRoute = !routesSet.has(pathname);
     routesSet.add(pathname);
+    const params: string[] = [];
     for (const key of resolved.searchParams.keys()) {
+      params.push(key);
       const id = surfaceKey('GET', pathname, 'query', key);
       if (!surfaceMap.has(id)) {
         surfaceMap.set(id, { id, method: 'GET', path: pathname, kind: 'query', param: key, source });
       }
+    }
+    if (isNewRoute) {
+      emit?.({
+        type: 'route:discovered',
+        ts: nowEventTs(),
+        method: 'GET',
+        path: pathname,
+        source,
+        parentRoute,
+        params: params.length > 0 ? params : undefined,
+      });
     }
 
     const pageKey = `${pathname}${resolved.search}`;
@@ -191,7 +231,7 @@ export async function crawlTargetSurfaces(options: CrawlOptions): Promise<Surfac
       pagesCrawled += 1;
 
       if (res.headers.location) {
-        enqueue(res.headers.location, next.url, next.depth + 1, 'crawl');
+        enqueue(res.headers.location, next.url, next.depth + 1, 'crawl', next.url.pathname || '/');
       }
 
       const contentType = (res.headers['content-type'] ?? '').toLowerCase();
@@ -204,7 +244,7 @@ export async function crawlTargetSurfaces(options: CrawlOptions): Promise<Surfac
         if (link.href.startsWith('#') || link.href.startsWith('mailto:') || link.href.startsWith('tel:') || link.href.startsWith('javascript:')) {
           continue;
         }
-        enqueue(link.href, next.url, next.depth + 1, 'crawl');
+        enqueue(link.href, next.url, next.depth + 1, 'crawl', next.url.pathname || '/');
       }
 
       for (const form of parsed.forms) {

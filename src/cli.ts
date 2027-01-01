@@ -3,6 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadErrorSignatures } from './analysis/index.js';
+import {
+  DEFAULT_BRAIN_BUDGET,
+  DEFAULT_BRAIN_ROUNDS,
+  formatBrainConnectionResult,
+  loadBrainConfig,
+  resolveBrainConfig,
+  runBrainAnalysis,
+  testBrainConnection,
+  type BrainConfigInput,
+} from './brain/index.js';
 import { ALL_CATEGORIES, analyzeCorpus, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
 import { crawlTargetSurfaces, generateCasesFromSurfaceMap, type CoverageSummary } from './coverage/index.js';
 import { loadFollowUpRules } from './followup/index.js';
@@ -16,13 +26,21 @@ import {
   type PathfinderReport,
   type SeverityLevel,
 } from './report/index.js';
-import { enforceTargetSafety, runTestCases, SafetyRefusalError } from './runner/index.js';
+import {
+  enforceTargetSafety,
+  runTestCases,
+  SafetyRefusalError,
+  serializeEventLine,
+  type PathfinderEvent,
+} from './runner/index.js';
+import { renderReconMarkdown, runRecon, type ReconReport } from './recon/index.js';
 import { runSelfTest } from './selftest/index.js';
 import { loadSessionConfig, SessionLoginError, SessionManager } from './session/index.js';
 import { generateVariations } from './variations/index.js';
 
 interface ParsedArgs {
   command: string;
+  positionals: string[];
   flags: Map<string, string[]>;
   booleans: Set<string>;
 }
@@ -62,6 +80,17 @@ const VALUE_FLAGS = new Set([
   'fail-on-severity',
   'follow-up-rules',
   'follow-up-budget',
+  'brain-config',
+  'brain-provider',
+  'brain-model',
+  'brain-url',
+  'brain-budget',
+  'brain-rounds',
+  'brain-api-key-env',
+  'ports',
+  'recon-ports',
+  'recon-timeout-ms',
+  'recon-concurrency',
 ]);
 
 function defaultCorpusDir(): string {
@@ -78,6 +107,7 @@ function parseArgs(argv: string[]): ParsedArgs {
 
   const flags = new Map<string, string[]>();
   const booleans = new Set<string>();
+  const positionals: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
@@ -86,6 +116,10 @@ function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
     if (!token.startsWith('--')) {
+      if (command === 'recon' && positionals.length === 0) {
+        positionals.push(token);
+        continue;
+      }
       throw new Error(`Unexpected argument "${token}". Run with --help for usage.`);
     }
     const stripped = token.slice(2);
@@ -112,7 +146,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     }
   }
 
-  return { command, flags, booleans };
+  return { command, positionals, flags, booleans };
 }
 
 function getOne(parsed: ParsedArgs, key: string): string | undefined {
@@ -154,7 +188,8 @@ function printHelp(): void {
   process.stdout.write(`Pathfinder — Defensive WAF Validation & Regression-Testing Harness
 
 Usage:
-  pathfinder [run] [options]      Run corpus (+ optional crawl) against a target WAF
+  pathfinder [run] [options]      Run corpus (+ optional crawl/recon) against a target WAF
+  pathfinder recon <target>       TCP connect discovery, banner fingerprinting, read-only exposure checks
   pathfinder validate [options]   Validate corpus JSON/YAML files without sending traffic
   pathfinder crawl [options]      Crawl target same-origin to map input surfaces
   pathfinder diff [options]       Compare two JSON reports and detect regressions
@@ -190,6 +225,21 @@ Core Options (run):
   --follow-up-rules <path>        Custom YAML/JSON follow-up rules (default: data/follow-up-rules.yaml)
   --follow-up-budget <n>          Max total follow-up HTTP requests (default: 15)
   --severity-rules <path>         Custom YAML/JSON severity rules (default: data/severity-rules.yaml)
+  --brain                         Enable optional LLM brain follow-up reasoning (off by default)
+  --brain-config <path>           Optional YAML/JSON brain config file (env-var key names only)
+  --brain-provider <name>         Provider/preset: openai-compatible|ollama|anthropic|gemini (or openrouter, nim, lmstudio, ...)
+  --brain-model <name>            Model ID for the selected brain provider
+  --brain-url <url>               Override provider base URL (default ollama: http://127.0.0.1:11434)
+  --brain-api-key-env <VAR>       Override env var name holding provider API key
+  --brain-budget <n>              Max model-proposed follow-up checks per run (default: ${DEFAULT_BRAIN_BUDGET})
+  --brain-rounds <n>              Number of reasoning/refinement rounds (default: ${DEFAULT_BRAIN_ROUNDS})
+  --brain-allow-destructive       Allow PUT/PATCH/DELETE and destructive paths from brain proposals
+  --brain-test                    Verify brain provider/model reachability and exit 0/1 (no scan)
+  --recon                         Run TCP connect service discovery before web audit
+  --recon-ports <spec>            Port preset (top-100|top-1000|full) or ranges (default: top-1000)
+  --recon-timeout-ms <n>          Per-port connect timeout in ms (default: 800)
+  --recon-concurrency <n>         Concurrent port probes (default: 50, max: 200)
+  --no-recon-checks               Skip read-only service exposure checks during recon
   --fail-on-duplicates            In validate mode, exit 1 if duplicate requests are detected
 
 Safety Options:
@@ -214,6 +264,7 @@ Reporting & CI Options:
   --allow-errors                  Do not fail CI gate on network/timeout/429 responses
   --allow-429-as-blocked          Count HTTP 429 as blocked instead of rate-limited
   --strict-404                    Do not treat HTTP 404 as allowed on clean traffic
+  --events                        Stream structured JSON-lines events to stdout (summary sent to stderr)
   --quiet                         Suppress per-request progress output
 `);
 }
@@ -291,6 +342,17 @@ function printSummaryTable(report: PathfinderReport): void {
     process.stdout.write(
       `\nFollow-Up Checks: ${fus.checksRun}/${fus.budget} run | confirmed=${fus.confirmedFindings} | deduped=${fus.dedupedChecks}\n`,
     );
+  }
+  if (report.brainSummary) {
+    const bs = report.brainSummary;
+    process.stdout.write(
+      `\nLLM Brain (${bs.preset ?? bs.provider}/${bs.model}): status=${bs.status} | ` +
+        `rounds=${bs.roundsCompleted}/${bs.roundsConfigured} | executed=${bs.proposalsExecuted}/${bs.budget} | ` +
+        `dropped=${bs.proposalsDropped} | findings=${bs.findingsProduced} | retries=${bs.malformedRetries}\n`,
+    );
+    if (bs.error) {
+      process.stdout.write(`  Brain note: ${bs.error}\n`);
+    }
   }
   if (report.coverageMatrix) {
     const cm = report.coverageMatrix;
@@ -474,7 +536,8 @@ async function cmdSelfTest(parsed: ParsedArgs): Promise<number> {
 }
 
 async function cmdRun(parsed: ParsedArgs): Promise<number> {
-  const targetUrl = getOne(parsed, 'target') ?? 'http://127.0.0.1:8080';
+  const explicitTarget = getOne(parsed, 'target');
+  let targetUrl = explicitTarget ?? 'http://127.0.0.1:8080';
   const corpusPath = getOne(parsed, 'corpus') ?? defaultCorpusDir();
   const categories = parseCategories(getList(parsed, 'categories'));
   const tags = getList(parsed, 'tags');
@@ -482,8 +545,42 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
   const scope = getOne(parsed, 'scope');
   const hardAllowlist = getList(parsed, 'allow-host');
   const dryRun = parsed.booleans.has('dry-run');
-  const quiet = parsed.booleans.has('quiet');
+  const eventsMode = parsed.booleans.has('events');
+  const quiet = parsed.booleans.has('quiet') || eventsMode;
   const useXff = parsed.booleans.has('use-xff');
+  const emitEvent = eventsMode
+    ? (ev: PathfinderEvent) => {
+        process.stdout.write(serializeEventLine(ev));
+      }
+    : undefined;
+
+  let reconReport: ReconReport | undefined;
+  if (parsed.booleans.has('recon') && !dryRun) {
+    const reconTarget = explicitTarget ?? '127.0.0.1';
+    reconReport = await runRecon({
+      target: reconTarget,
+      ports: getOne(parsed, 'recon-ports') ?? getOne(parsed, 'ports') ?? 'top-1000',
+      concurrency: parseNumberFlag(parsed, 'recon-concurrency', 50),
+      timeoutMs: parseNumberFlag(parsed, 'recon-timeout-ms', 800),
+      rateLimitRps: parseNumberFlag(parsed, 'rps', 0),
+      serviceChecks: !parsed.booleans.has('no-recon-checks'),
+      safety: { scope, hardAllowlist },
+      onEvent: emitEvent,
+    });
+    if (!explicitTarget && reconReport.httpUrls.length > 0) {
+      targetUrl = reconReport.httpUrls[0]!;
+    }
+    if (!quiet) {
+      process.stdout.write(
+        `Recon (${reconReport.host}): ${reconReport.summary.openCount} open, ` +
+          `${reconReport.summary.closedCount} closed, ${reconReport.summary.filteredCount} filtered, ` +
+          `${reconReport.summary.exposuresCount} exposure(s).\n`,
+      );
+      if (reconReport.httpUrls.length > 0) {
+        process.stdout.write(`Discovered HTTP(S): ${reconReport.httpUrls.join(', ')}\n`);
+      }
+    }
+  }
 
   const loaded = loadCorpus(corpusPath, {
     categories,
@@ -519,6 +616,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
       timeoutMs,
       seedsOnly: dryRun,
       sessionManager,
+      onEvent: emitEvent,
     });
     const attackCats = categories
       ? categories.filter((c): c is AttackCategory => (ATTACK_CATEGORIES as readonly string[]).includes(c))
@@ -602,6 +700,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
       treat429AsBlocked: parsed.booleans.has('allow-429-as-blocked'),
       allow404AsAllowed: !parsed.booleans.has('strict-404'),
     },
+    onEvent: emitEvent,
     onProgress: quiet
       ? undefined
       : (done, total, latest) => {
@@ -615,7 +714,81 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
         },
   });
 
-  const report = buildReport(execution, { coverage, severityRules });
+  const report = buildReport(execution, { coverage, severityRules, recon: reconReport });
+
+  if (parsed.booleans.has('brain')) {
+    const brainConfigPath = getOne(parsed, 'brain-config');
+    const fileCfg: Partial<BrainConfigInput> = brainConfigPath ? loadBrainConfig(brainConfigPath) : {};
+    const cliProvider = getOne(parsed, 'brain-provider');
+    const cliModel = getOne(parsed, 'brain-model');
+    const cliUrl = getOne(parsed, 'brain-url');
+    const cliApiKeyEnv = getOne(parsed, 'brain-api-key-env');
+    const cliBudget = parseNumberFlag(parsed, 'brain-budget');
+    const cliRounds = parseNumberFlag(parsed, 'brain-rounds');
+
+    try {
+      const resolvedBrain = resolveBrainConfig({
+        ...fileCfg,
+        ...(cliProvider ? { provider: undefined, preset: cliProvider } : {}),
+        ...(cliModel ? { model: cliModel } : {}),
+        ...(cliUrl ? { baseUrl: cliUrl } : {}),
+        ...(cliApiKeyEnv ? { apiKeyEnv: cliApiKeyEnv } : {}),
+        ...(cliBudget !== undefined ? { budget: cliBudget } : {}),
+        ...(cliRounds !== undefined ? { rounds: cliRounds } : {}),
+        ...(parsed.booleans.has('brain-allow-destructive') ? { allowDestructive: true } : {}),
+      });
+
+      const brainOutcome = await runBrainAnalysis(report, {
+        config: resolvedBrain,
+        targetUrl,
+        safety: { scope, hardAllowlist },
+        concurrency: Math.min(4, parseNumberFlag(parsed, 'concurrency', 4) ?? 4),
+        rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
+        timeoutMs,
+        dryRun,
+        useXff,
+        analyzeResponses,
+        errorSignatures,
+        baselineSamplesPerRoute,
+        timingSigmaThreshold,
+        sessionManager,
+        severityRules,
+        verdictOptions: {
+          treat429AsBlocked: parsed.booleans.has('allow-429-as-blocked'),
+          allow404AsAllowed: !parsed.booleans.has('strict-404'),
+        },
+        onEvent: emitEvent,
+      });
+
+      report.brainSummary = brainOutcome.summary;
+      if (brainOutcome.summary.status !== 'completed' && brainOutcome.summary.error) {
+        process.stderr.write(`Brain warning: ${brainOutcome.summary.error} (continuing without brain)\n`);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`Brain warning: ${message} (continuing without brain)\n`);
+      report.brainSummary = {
+        enabled: true,
+        status: 'skipped',
+        provider: 'ollama',
+        model: cliModel ?? fileCfg.model ?? 'unconfigured',
+        endpoint: cliUrl ?? fileCfg.baseUrl ?? 'unconfigured',
+        budget: cliBudget ?? fileCfg.budget ?? DEFAULT_BRAIN_BUDGET,
+        roundsConfigured: cliRounds ?? fileCfg.rounds ?? DEFAULT_BRAIN_ROUNDS,
+        roundsCompleted: 0,
+        proposalsGenerated: 0,
+        proposalsApproved: 0,
+        proposalsExecuted: 0,
+        proposalsDropped: 0,
+        malformedRetries: 0,
+        findingsProduced: 0,
+        budgetExhausted: false,
+        error: message,
+        records: [],
+        dropped: [],
+      };
+    }
+  }
 
   const baselinePath = getOne(parsed, 'baseline');
   if (baselinePath) {
@@ -632,10 +805,18 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     writeFileEnsuringDir(reportMd, renderMarkdownReport(report));
   }
 
-  printSummaryTable(report);
-
-  if (reportJson) process.stdout.write(`JSON report written to ${path.resolve(reportJson)}\n`);
-  if (reportMd) process.stdout.write(`Markdown report written to ${path.resolve(reportMd)}\n`);
+  if (eventsMode) {
+    process.stderr.write(
+      `Done: ${report.summary.attacksBlocked}/${report.summary.totalAttacks} attacks blocked, ` +
+        `${report.summary.attacksMissed} missed, ${report.summary.falsePositives} FP.\n`,
+    );
+    if (reportJson) process.stderr.write(`JSON report written to ${path.resolve(reportJson)}\n`);
+    if (reportMd) process.stderr.write(`Markdown report written to ${path.resolve(reportMd)}\n`);
+  } else {
+    printSummaryTable(report);
+    if (reportJson) process.stdout.write(`JSON report written to ${path.resolve(reportJson)}\n`);
+    if (reportMd) process.stdout.write(`Markdown report written to ${path.resolve(reportMd)}\n`);
+  }
 
   if (parsed.booleans.has('ci')) {
     const gate = evaluateCiGate(report, {
@@ -658,17 +839,127 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
   return 0;
 }
 
+async function cmdBrainTest(parsed: ParsedArgs): Promise<number> {
+  const brainConfigPath = getOne(parsed, 'brain-config');
+  const fileCfg: Partial<BrainConfigInput> = brainConfigPath ? loadBrainConfig(brainConfigPath) : {};
+  const cliProvider = getOne(parsed, 'brain-provider');
+  const cliModel = getOne(parsed, 'brain-model');
+  const cliUrl = getOne(parsed, 'brain-url');
+  const cliApiKeyEnv = getOne(parsed, 'brain-api-key-env');
+  const timeoutMs = parseNumberFlag(parsed, 'timeout-ms', 8000);
+
+  const resolvedBrain = resolveBrainConfig({
+    ...fileCfg,
+    ...(cliProvider ? { provider: undefined, preset: cliProvider } : {}),
+    ...(cliModel ? { model: cliModel } : {}),
+    ...(cliUrl ? { baseUrl: cliUrl } : {}),
+    ...(cliApiKeyEnv ? { apiKeyEnv: cliApiKeyEnv } : {}),
+  });
+
+  const result = await testBrainConnection(resolvedBrain, { timeoutMs });
+  if (parsed.booleans.has('events')) {
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } else {
+    const out = formatBrainConnectionResult(result);
+    if (result.ok) {
+      process.stdout.write(out);
+    } else {
+      process.stderr.write(out);
+    }
+  }
+  return result.ok ? 0 : 1;
+}
+
+async function cmdRecon(parsed: ParsedArgs): Promise<number> {
+  const target = parsed.positionals[0] ?? getOne(parsed, 'target') ?? '127.0.0.1';
+  const portsSpec = getOne(parsed, 'ports') ?? getOne(parsed, 'recon-ports') ?? 'top-1000';
+  const concurrency = parseNumberFlag(parsed, 'recon-concurrency') ?? parseNumberFlag(parsed, 'concurrency', 50);
+  const timeoutMs = parseNumberFlag(parsed, 'recon-timeout-ms') ?? parseNumberFlag(parsed, 'timeout-ms', 800);
+  const rps = parseNumberFlag(parsed, 'rps', 0);
+  const scope = getOne(parsed, 'scope');
+  const hardAllowlist = getList(parsed, 'allow-host');
+  const eventsMode = parsed.booleans.has('events');
+  const emitEvent = eventsMode
+    ? (ev: PathfinderEvent) => {
+        process.stdout.write(serializeEventLine(ev));
+      }
+    : undefined;
+
+  const report = await runRecon({
+    target,
+    ports: portsSpec,
+    concurrency,
+    timeoutMs,
+    rateLimitRps: rps,
+    serviceChecks: !parsed.booleans.has('no-recon-checks'),
+    safety: { scope, hardAllowlist },
+    onEvent: emitEvent,
+  });
+
+  const reportJson = getOne(parsed, 'report-json');
+  const reportMd = getOne(parsed, 'report-md');
+  if (reportJson) {
+    writeFileEnsuringDir(reportJson, JSON.stringify(report, null, 2) + '\n');
+  }
+  if (reportMd) {
+    writeFileEnsuringDir(reportMd, renderReconMarkdown(report));
+  }
+
+  if (eventsMode) {
+    process.stderr.write(
+      `Recon complete (${report.host}): ${report.summary.openCount} open, ${report.summary.closedCount} closed, ` +
+        `${report.summary.filteredCount} filtered, ${report.summary.exposuresCount} exposure(s).\n`,
+    );
+  } else {
+    process.stdout.write(
+      `Pathfinder Recon — ${report.host} (${report.authorizedBy})\n` +
+        `Preset: ${report.preset} (${report.portsScanned} ports) · Duration: ${report.durationMs} ms\n` +
+        `Open: ${report.summary.openCount} · Closed: ${report.summary.closedCount} · Filtered: ${report.summary.filteredCount}\n`,
+    );
+    if (report.services.length > 0) {
+      process.stdout.write('\nDiscovered Services:\n');
+      for (const s of report.services) {
+        const pv = [s.product, s.version].filter(Boolean).join(' ');
+        process.stdout.write(
+          `  ${String(s.port).padStart(5)}/tcp  ${s.service.padEnd(14)} ${pv ? `${pv} · ` : ''}${s.banner}\n`,
+        );
+      }
+    }
+    if (report.exposures.length > 0) {
+      process.stdout.write('\nRead-Only Exposures:\n');
+      for (const ex of report.exposures) {
+        process.stdout.write(`  [${ex.severity.toUpperCase()}] port ${ex.port} (${ex.service}) — ${ex.title}\n`);
+        process.stdout.write(`    Evidence: ${ex.evidence}\n`);
+      }
+    }
+    if (report.excludedChecks.length > 0) {
+      process.stdout.write(`\nExcluded checks: ${report.excludedChecks.join(', ')}\n`);
+    }
+    if (reportJson) process.stdout.write(`\nJSON report written to ${path.resolve(reportJson)}\n`);
+    if (reportMd) process.stdout.write(`Markdown report written to ${path.resolve(reportMd)}\n`);
+  }
+
+  return 0;
+}
+
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.booleans.has('help')) {
     printHelp();
     process.exit(0);
   }
+  if (parsed.booleans.has('brain-test') || parsed.command === 'brain-test') {
+    const code = await cmdBrainTest(parsed);
+    process.exit(code);
+  }
 
   let code = 0;
   switch (parsed.command) {
     case 'run':
       code = await cmdRun(parsed);
+      break;
+    case 'recon':
+      code = await cmdRecon(parsed);
       break;
     case 'validate':
       code = await cmdValidate(parsed);

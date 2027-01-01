@@ -1,5 +1,7 @@
+import type { BrainReportSummary } from '../brain/engine.js';
 import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
+import type { ReconReport } from '../recon/engine.js';
 import type { ExecutedCaseResult, RunExecutionOutput } from '../runner/runner.js';
 import { buildCoverageMatrix } from './coverage-matrix.js';
 import {
@@ -52,6 +54,8 @@ export function buildReport(
     coverage?: CoverageSummary;
     generatedAt?: string;
     severityRules?: SeverityRulesConfig;
+    brainSummary?: BrainReportSummary;
+    recon?: ReconReport;
   } = {},
 ): PathfinderReport {
   const results = execution.results.map((r) => {
@@ -288,6 +292,8 @@ export function buildReport(
     coverageMatrix,
     followUpSummary: execution.followUpSummary,
     followUps: execution.followUps,
+    brainSummary: options.brainSummary,
+    recon: options.recon,
     misses,
     falsePositives,
     unexpectedStatuses,

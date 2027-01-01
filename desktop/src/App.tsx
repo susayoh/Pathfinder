@@ -3,11 +3,14 @@ import type {
   CorpusPayload,
   DesktopSettings,
   LiveRunEvent,
+  PathfinderEvent,
   RunConfig,
   RunHistoryEntry,
   StreamedCaseItem,
 } from '../electron/types';
+import { BrainView } from './components/BrainView';
 import { CorpusView } from './components/CorpusView';
+import { GraphView } from './components/GraphView';
 import { HistoryView } from './components/HistoryView';
 import { LiveRunView } from './components/LiveRunView';
 import { ResultsView } from './components/ResultsView';
@@ -42,6 +45,7 @@ export function App() {
   const [runCompleted, setRunCompleted] = useState(0);
   const [runTotal, setRunTotal] = useState(0);
   const [streamItems, setStreamItems] = useState<StreamedCaseItem[]>([]);
+  const [graphEvents, setGraphEvents] = useState<PathfinderEvent[]>([]);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -100,6 +104,8 @@ export function App() {
       if (typeof event.total === 'number') setRunTotal(event.total);
       setRunStatusMessage(`Running case ${event.completed ?? ''}/${event.total ?? ''}: ${event.item.name}`);
       setStreamItems((prev) => [...prev, event.item!]);
+    } else if (event.type === 'graph' && event.graphEvent) {
+      setGraphEvents((prev) => [...prev, event.graphEvent!]);
     } else if (event.type === 'complete') {
       setRunStatusMessage(`Completed ${event.total ?? 0} cases`);
       if (typeof event.total === 'number') {
@@ -113,6 +119,7 @@ export function App() {
     const cfg = overrideConfig ?? settings.defaultConfig;
     setRunError(null);
     setStreamItems([]);
+    setGraphEvents([]);
     setRunCompleted(0);
     setRunTotal(cfg.mode === 'demo' ? 20 : corpus.totalCases);
     setRunStatusMessage('Launching Pathfinder run...');
@@ -169,19 +176,20 @@ export function App() {
     : 0;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#0A0D12] text-slate-100">
+    <div className="flex h-screen overflow-hidden bg-[#0a0a0a] text-neutral-100">
       <Sidebar
         activeView={view}
         onSelect={setView}
         running={running}
+        brainEnabled={settings.defaultConfig.brainEnabled}
         corpusCount={corpus.totalCases}
         historyCount={history.length}
         findingsCount={findingsCount}
         isElectron={isElectron}
       />
 
-      <main className="flex-1 overflow-y-auto px-6 py-6 lg:px-8">
-        <div className="mx-auto max-w-[1380px]">
+      <main className={view === 'graph' ? 'flex-1 overflow-hidden px-6 py-6' : 'flex-1 overflow-y-auto px-6 py-6 lg:px-8'}>
+        <div className={view === 'graph' ? 'h-full w-full' : 'mx-auto max-w-[1380px]'}>
           {view === 'setup' && (
             <SetupView
               config={settings.defaultConfig}
@@ -191,6 +199,7 @@ export function App() {
               onConfigChange={updateConfig}
               onPickSessionConfig={() => void handlePickSessionConfig()}
               onPickScopeFile={() => void handlePickScopeFile()}
+              onOpenBrainTab={() => setView('brain')}
               onStartRun={() => void handleStartRun()}
               running={running}
               error={runError}
@@ -211,7 +220,27 @@ export function App() {
             />
           )}
 
-          {view === 'results' && <ResultsView entry={selectedEntry} />}
+          {view === 'graph' && (
+            <GraphView
+              liveEvents={graphEvents}
+              running={running}
+              history={history}
+              selectedHistoryId={selectedHistoryId}
+            />
+          )}
+
+          {view === 'results' && (
+            <ResultsView entry={selectedEntry} onOpenBrainTab={() => setView('brain')} />
+          )}
+
+          {view === 'brain' && (
+            <BrainView
+              config={settings.defaultConfig}
+              onConfigChange={updateConfig}
+              history={history}
+              selectedHistoryId={selectedHistoryId}
+            />
+          )}
 
           {view === 'history' && (
             <HistoryView

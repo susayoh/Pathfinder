@@ -1,3 +1,4 @@
+import { renderReconReportSection } from '../recon/engine.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
 import type { PathfinderReport } from './types.js';
 
@@ -161,14 +162,25 @@ export function renderMarkdownReport(report: PathfinderReport): string {
   const fuText = report.followUpSummary
     ? `${report.followUpSummary.checksRun} check(s), ${report.followUpSummary.confirmedFindings} confirmed`
     : 'Disabled';
+  const brainText = report.brainSummary
+    ? report.brainSummary.status === 'completed'
+      ? `${report.brainSummary.proposalsExecuted} executed (${report.brainSummary.findingsProduced} finding(s), ${report.brainSummary.proposalsDropped} dropped) via \`${report.brainSummary.preset ?? report.brainSummary.provider}/${report.brainSummary.model}\``
+      : `${report.brainSummary.status} (${escapeCell(report.brainSummary.error ?? 'unavailable')})`
+    : 'Disabled';
+
+  const reconText = report.recon
+    ? `${report.recon.summary.openCount} open port(s), ${report.recon.summary.servicesIdentified} service(s), ${report.recon.summary.exposuresCount} exposure(s)`
+    : 'Not run (use `--recon`)';
 
   lines.push('| KPI | Status |');
   lines.push('| --- | --- |');
   lines.push(`| Block Rate | **${fmtPct(summary.blockRate)}** (${summary.attacksBlocked}/${summary.totalAttacks} attacks blocked, ${summary.attacksMissed} missed) |`);
   lines.push(`| False Positives | **${summary.falsePositives}** (${fmtPct(summary.falsePositiveRate)} of ${summary.totalClean} clean requests) |`);
   lines.push(`| Finding Severities | critical: **${sev.critical}**, high: **${sev.high}**, medium: **${sev.medium}**, low: **${sev.low}** |`);
+  lines.push(`| Network Recon / Exposed Services | ${reconText} |`);
   lines.push(`| Route/Param Coverage | ${covText} |`);
   lines.push(`| Follow-Up Verification | ${fuText} |`);
+  lines.push(`| LLM Brain Mode | ${brainText} |`);
   lines.push(`| Diff vs Baseline | ${diffText} |`);
   lines.push('');
 
@@ -187,6 +199,10 @@ export function renderMarkdownReport(report: PathfinderReport): string {
   lines.push(`| Network / Timeout Errors | ${summary.errors} |`);
   lines.push(`| Latency (p50 / p95 / max) | ${summary.latencyMs.p50} ms / ${summary.latencyMs.p95} ms / ${summary.latencyMs.max} ms |`);
   lines.push('');
+
+  if (report.recon) {
+    lines.push(...renderReconReportSection(report.recon));
+  }
 
   if (report.diff) {
     const d = report.diff;
@@ -377,6 +393,55 @@ export function renderMarkdownReport(report: PathfinderReport): string {
       for (const fu of report.followUps) {
         lines.push(
           `| \`${fu.id}\` | \`${escapeCell(fu.parentCaseId)}\` | \`${fu.kind}\` | ${fu.statusCode ?? 'ERR'} | ${fu.confirmed ? '**YES**' : 'no'} | ${escapeCell(fu.summary)} |`,
+        );
+      }
+      lines.push('');
+    }
+  }
+
+  if (report.brainSummary) {
+    const bs = report.brainSummary;
+    lines.push('## LLM Brain Follow-Up Analysis (Model-Generated)');
+    lines.push('');
+    lines.push('> All checks listed in this section were proposed by the configured LLM provider and filtered through Pathfinder\'s safety rails before execution.');
+    lines.push('');
+    lines.push('| Metric | Value |');
+    lines.push('| --- | --- |');
+    lines.push(`| Status | \`${bs.status}\` |`);
+    lines.push(`| Provider / Preset | \`${escapeCell(bs.provider)}\`${bs.preset ? ` (\`${escapeCell(bs.preset)}\`)` : ''} |`);
+    lines.push(`| Model | \`${escapeCell(bs.model)}\` |`);
+    lines.push(`| Endpoint | \`${escapeCell(bs.endpoint)}\` |`);
+    lines.push(`| Rounds Completed / Configured | ${bs.roundsCompleted} / ${bs.roundsConfigured} |`);
+    lines.push(`| Executed / Budget | ${bs.proposalsExecuted} / ${bs.budget}${bs.budgetExhausted ? ' (budget exhausted)' : ''} |`);
+    lines.push(`| Generated / Approved / Dropped | ${bs.proposalsGenerated} / ${bs.proposalsApproved} / ${bs.proposalsDropped} |`);
+    lines.push(`| Malformed Output Retries | ${bs.malformedRetries} |`);
+    lines.push(`| Findings Produced | ${bs.findingsProduced} |`);
+    lines.push('');
+    if (bs.error) {
+      lines.push(`- **Note:** ${escapeCell(bs.error)}`);
+      lines.push('');
+    }
+    if (bs.records.length > 0) {
+      lines.push('### Executed Brain Proposals');
+      lines.push('');
+      lines.push('| ID | Round | Method & Path | Category | Status | Outcome | Severity | Rationale | Expected Signal |');
+      lines.push('| --- | ---: | --- | --- | ---: | --- | --- | --- | --- |');
+      for (const rec of bs.records) {
+        const sevCell = rec.severityLevel ? `\`${rec.severityLevel}\`` : '—';
+        lines.push(
+          `| \`${escapeCell(rec.id)}\` | ${rec.round} | \`${rec.method} ${escapeCell(rec.path)}\` | \`${rec.category}\` | ${rec.statusCode ?? 'ERR'} | \`${rec.actualOutcome}\` | ${sevCell} | ${escapeCell(rec.rationale)} | ${escapeCell(rec.expectedSignal)} |`,
+        );
+      }
+      lines.push('');
+    }
+    if (bs.dropped.length > 0) {
+      lines.push('### Dropped / Blocked Proposals');
+      lines.push('');
+      lines.push('| Round | Method & Path | Guard Reason | Detail |');
+      lines.push('| ---: | --- | --- | --- |');
+      for (const d of bs.dropped) {
+        lines.push(
+          `| ${d.round} | \`${d.method} ${escapeCell(d.path)}\` | \`${d.reasonCode}\` | ${escapeCell(d.reason)} |`,
         );
       }
       lines.push('');

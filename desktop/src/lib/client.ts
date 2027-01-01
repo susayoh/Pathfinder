@@ -1,4 +1,6 @@
 import type {
+  BrainConnectionTestRequest,
+  BrainConnectionTestResult,
   CorpusPayload,
   DesktopSettings,
   LiveRunEvent,
@@ -13,6 +15,8 @@ import {
   createFallbackCorpus,
   DEFAULT_DESKTOP_SETTINGS,
 } from './demo-data';
+import { createDemoGraphEvents } from './demo-graph';
+import { reportToEvents } from './graph';
 import { computeReportDiff } from './helpers';
 
 const SETTINGS_KEY = 'pathfinder.desktop.settings.v1';
@@ -86,7 +90,15 @@ export async function loadHistory(): Promise<RunHistoryEntry[]> {
       return seeded;
     }
     const parsed = JSON.parse(raw) as RunHistoryEntry[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : createDemoHistory();
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const demoLatest = createDemoHistory()[0];
+      return parsed.map((entry) =>
+        entry.id === 'demo-latest' && !entry.report.brainSummary && demoLatest?.report.brainSummary
+          ? { ...entry, report: { ...entry.report, brainSummary: demoLatest.report.brainSummary } }
+          : entry,
+      );
+    }
+    return createDemoHistory();
   } catch {
     return createDemoHistory();
   }
@@ -145,7 +157,14 @@ export async function executeRun(
   if (config.mode === 'demo') {
     const runId = `demo-${Date.now()}`;
     const streamItems = buildDemoStreamItems();
+    const demoGraphEvents = createDemoGraphEvents();
     onEvent({ type: 'phase', runId, phase: 'starting', completed: 0, total: streamItems.length, message: 'Initializing demo regression run...' });
+
+    for (const gev of demoGraphEvents) {
+      if (gev.type === 'run:start' || gev.type === 'route:discovered') {
+        onEvent({ type: 'graph', runId, graphEvent: gev });
+      }
+    }
 
     for (let i = 0; i < streamItems.length; i++) {
       if (signal?.aborted) throw new Error('Run cancelled');
@@ -157,6 +176,13 @@ export async function executeRun(
         total: streamItems.length,
         item: streamItems[i]!,
       });
+      const gev = demoGraphEvents[Math.min(demoGraphEvents.length - 1, 10 + i)];
+      if (gev) {
+        onEvent({ type: 'graph', runId, graphEvent: gev });
+      }
+    }
+    for (const gev of demoGraphEvents.slice(10)) {
+      onEvent({ type: 'graph', runId, graphEvent: gev });
     }
 
     const seeded = createDemoHistory()[0]!;
@@ -243,6 +269,9 @@ export async function executeRun(
       });
     }
   }
+  for (const gev of reportToEvents(data.report)) {
+    onEvent({ type: 'graph', runId, graphEvent: gev });
+  }
 
   const history = await loadHistory();
   if (history[0]) {
@@ -271,3 +300,46 @@ export async function cancelActiveRun(): Promise<boolean> {
   if (window.pathfinderDesktop) return window.pathfinderDesktop.cancelRun();
   return false;
 }
+
+export async function testBrainConnection(
+  req: BrainConnectionTestRequest,
+): Promise<BrainConnectionTestResult> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.testBrainConnection(req);
+  }
+  try {
+    const res = await fetch('/api/brain/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(req),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: 'error',
+        provider: req.provider,
+        model: req.model,
+        endpoint: req.baseUrl || '',
+        latencyMs: 0,
+        message: `Connection test endpoint returned HTTP ${res.status}.`,
+        requiresApiKey: false,
+        apiKeyPresent: false,
+      };
+    }
+    return (await res.json()) as BrainConnectionTestResult;
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'unreachable',
+      provider: req.provider,
+      model: req.model,
+      endpoint: req.baseUrl || '',
+      latencyMs: 0,
+      message: err instanceof Error ? err.message : String(err),
+      requiresApiKey: false,
+      apiKeyPresent: false,
+    };
+  }
+}
+

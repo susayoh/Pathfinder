@@ -35,7 +35,9 @@
 - **Same-Origin Coverage Mapper** — Dependency-free HTML crawler extracting links, query parameters, and form fields (plus explicit `--seed` routes for API-only apps). Strictly enforces same-origin navigation, skips logout/destructive/admin paths, and generates targeted test cases across every discovered input surface.
 - **Markdown + JSON Reporting, Severity Ratings, Coverage Matrix & Regression Diff** — Report schema `1.1.0` (backward-compatible additive fields over `1.0.0`) adds an Executive Summary, data-driven severity ratings (`data/severity-rules.yaml`: `critical`/`high`/`medium`/`low` derived from category + analysis evidence), severity-sorted findings with reproduction requests, a per-route tested/untested coverage matrix with explicit untested surfaces, per-category/per-variation rates, latency percentiles (`p50`/`p95`/`max`), and baseline regression diffing (`newMisses`, `fixedMisses`, `newFalsePositives`, `fixedFalsePositives`, category deltas).
 - **Follow-Up Verification Checks (Opt-In)** — When enabled with `--follow-up`, executes budget-capped, rate-limited confirmation probes defined in `data/follow-up-rules.yaml` for interesting findings (stored-context checks on related routes for reflected inputs, sibling sensitive path checks for exposed-path misses, benign-input control requests for error signatures and missed attacks), linking each check to its parent finding.
+- **LLM Brain Mode (Opt-In)** — Disabled by default; when enabled with `--brain`, sends a strictly redacted structured summary of findings, routes, and coverage gaps to a pluggable LLM provider (`openai-compatible`, `ollama`, `anthropic`, or `gemini`, with presets for OpenRouter, NVIDIA NIM, LM Studio, llama.cpp, vLLM, Groq, Together, DeepSeek, Mistral, and xAI). Validates every proposed check against a strict JSON schema and existing safety rails (same-origin/scope, non-destructive method/path guards, rate limits, and budget cap) before execution.
 - **CI Gating Mode** — `--ci` exits `1` whenever false positives exceed threshold, block rate drops below `--min-block-rate`, any finding meets or exceeds `--fail-on-severity <level>`, a regression appears against `--baseline`, or unexpected errors/429s occur.
+- **Network Recon (`src/recon/`, Opt-In)** — Plain TCP `connect()` port scanner (`top-100`, `top-1000` default, `full`, or custom ranges; no raw sockets/SYN scanning), banner grabbing and version extraction across 12 protocols (HTTP/HTTPS, SSH, FTP, SMTP, SMB, RDP, MySQL, PostgreSQL, Redis, MongoDB, Elasticsearch, Telnet), and read-only exposure checks (anonymous FTP check, unauthenticated Redis/MongoDB/Elasticsearch checks, HTTP admin paths, passive SMB/cleartext advisories). Enforces identical localhost-default + unexpired scope-file/`--allow-host` rails. Offensive default-credential guessing and active SMB share enumeration are intentionally excluded.
 - **Built-In Mock-WAF Self-Test** — `pathfinder selftest` launches a local mock WAF with explicitly planted gaps (6 misses + 1 false positive + HTML form) and asserts Pathfinder detects **exactly** those gaps.
 
 ---
@@ -182,6 +184,60 @@ node dist/cli.js run \
 - **Follow-up rules** (`data/follow-up-rules.yaml`) — customize confirmation rules (`stored-reflection`, `sibling-path`, `benign-control`) and per-rule check limits. Override with `--follow-up-rules <path>`; cap total requests with `--follow-up-budget <n>`.
 - **Schema versioning** — JSON reports carry `schemaVersion: "1.1.0"` and `schemaVersionNote` explaining additive backward compatibility with `1.0.0` baseline reports.
 
+### LLM Brain Mode (`--brain`, Opt-In)
+
+Let an LLM reason over a redacted summary of routes, findings, error signatures, and coverage gaps and propose non-destructive follow-up checks. Off by default; Pathfinder behaves identically without `--brain`, and continues gracefully if the provider is unreachable.
+
+Copy `brain.example.yaml` for file-based configuration (API keys are read **exclusively from environment variables**, never committed, never logged, and redacted from reports and errors). Local providers require no API key.
+
+**1. Local Ollama model (no API key required):**
+
+```bash
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --crawl --analyze \
+  --brain --brain-provider ollama --brain-model qwen2.5:7b \
+  --brain-budget 30 --brain-rounds 2 \
+  --report-json reports/brain.json --report-md reports/brain.md
+```
+
+**2. OpenRouter free model (OpenAI-compatible preset):**
+
+```bash
+export OPENROUTER_API_KEY="sk-or-..."
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --crawl --analyze \
+  --brain --brain-provider openrouter \
+  --brain-model meta-llama/llama-3.3-70b-instruct:free \
+  --report-md reports/brain-openrouter.md
+```
+
+**3. NVIDIA NIM (OpenAI-compatible preset):**
+
+```bash
+export NVIDIA_API_KEY="nvapi-..."
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --crawl --analyze \
+  --brain --brain-provider nim \
+  --brain-model meta/llama-3.3-70b-instruct \
+  --report-md reports/brain-nim.md
+```
+
+**Other supported providers/presets:** `openai`, `lmstudio` (`http://127.0.0.1:1234/v1`), `llamacpp`, `vllm`, `together`, `groq`, `deepseek`, `mistral`, `xai`, `anthropic` (`ANTHROPIC_API_KEY`), `gemini` (`GEMINI_API_KEY` via `x-goog-api-key` header), or any custom endpoint via `--brain-provider openai-compatible --brain-url <url> --brain-model <model> --brain-api-key-env <VAR>`.
+
+Every model-proposed check is:
+- Parsed with strict JSON schema validation (markdown/prose fallback; retries up to 2 times on malformed output, then skips).
+- Filtered through Pathfinder's safety rails: same-origin/scope `pathPrefixes`, non-destructive methods (`PUT`/`PATCH`/`DELETE` blocked unless `--brain-allow-destructive`), logout/destructive path guards, header hygiene (`Authorization`/`Cookie`/`Host` stripped), deduplication, rate limits, and budget cap (`--brain-budget`, default `30`). Out-of-scope proposals are logged and dropped — never executed.
+- Executed through the normal runner and clearly labeled as **model-generated** in JSON (`brainSummary`) and Markdown reports with provider, model, rationale, expected signal, and verdict.
+
+Verify provider/model reachability and credentials before a full run with `--brain-test` (exits `0` on success, `1` on failure, sends no scan traffic):
+
+```bash
+node dist/cli.js --brain-test --brain-provider ollama --brain-model qwen2.5:7b
+```
+
 ### Non-Localhost Authorized Targets
 
 Any non-loopback target is refused unless **both** flags match:
@@ -205,11 +261,22 @@ Wildcards (`*`) are rejected in both scope files and `--allow-host`. Expired sco
 
 | Command | Purpose |
 | --- | --- |
-| `pathfinder run [options]` | Run corpus (+ optional crawl) against target and emit reports |
+| `pathfinder run [options]` | Run corpus (+ optional crawl/recon) against target and emit reports |
+| `pathfinder recon <target>` | TCP connect service discovery, fingerprinting, and read-only exposure checks |
 | `pathfinder validate [options]` | Schema-validate corpus JSON/YAML files without sending traffic |
 | `pathfinder crawl [options]` | Crawl target same-origin and output discovered input surfaces |
 | `pathfinder diff --current a.json --baseline b.json` | Compare two JSON reports and optionally gate CI |
 | `pathfinder selftest` | Verify Pathfinder against the built-in mock WAF with planted gaps |
+
+### Live Event Stream (`--events`)
+
+Pass `--events` to `pathfinder run` to stream structured JSON-lines (`jsonl`) lifecycle events to `stdout` while redirecting the human summary to `stderr` (default behavior is unchanged without `--events`):
+
+```bash
+node dist/cli.js run --target http://127.0.0.1:8080 --crawl --analyze --follow-up --events
+```
+
+Emitted event types include `run:start`, `route:discovered`, `case:start`, `case:result`, `finding`, `followup:start`, `followup:result`, `brain:proposal`, `budget:exhausted`, and `run:complete`.
 
 ### Exit Codes
 
@@ -252,11 +319,13 @@ npm run test:coverage  # Coverage report
 
 ## Desktop App (`desktop/`)
 
-Pathfinder includes an optional standalone Electron + React dark-theme desktop front-end under `desktop/`:
+Pathfinder includes an optional standalone Electron + React true-black monochrome desktop front-end under `desktop/`:
 
-- **Run Setup** — Target URL (localhost default), non-localhost scope-file warning & `--allow-host` guard, category checkboxes with live case counts, pipeline toggles (`variations`, `retry-with-transforms`, `analysis`, `follow-up`, `crawl`, `use-xff`), RPS/concurrency/budget controls, and `--session-config` file picker.
+- **Run Setup** — Target URL (localhost default), non-localhost scope-file warning & `--allow-host` guard, category checkboxes with live case counts, pipeline toggles (`variations`, `retry-with-transforms`, `analysis`, `follow-up`, `crawl`, `use-xff`), compact Brain Mode on/off toggle linking to the Brain tab, RPS/concurrency/budget controls, and `--session-config` file picker.
 - **Live Run** — Progress bar, running block rate, and streaming color-coded per-case verdicts (`PASS` / `MISS` / `FALSE POS`).
-- **Results** — Executive summary KPIs, per-category block-rate bar chart, severity-sorted findings with copyable HTTP reproduction requests and linked follow-up checks, and per-route coverage matrix.
+- **Exploration Graph** — Interactive React Flow node graph visualizing target root, discovered routes, test cases, findings, follow-up checks, and transform/brain proposals linked by typed edges (`discovered-from`, `tested-on`, `follow-up-of`, `proposed-by-brain`). Features live in-flight pulsing animations, settled status colors (including strikethrough dead ends for 404/skipped/cross-origin/budget-exhausted), hierarchical layout with route clustering for large corpora, category/status filters, search, a click-to-inspect detail drawer, saved-report replay mode with play/pause/step/speed controls and scrubber, and built-in demo data.
+- **Results** — Executive summary KPIs, per-category block-rate bar chart, severity-sorted findings with copyable HTTP reproduction requests and linked follow-up checks, per-route coverage matrix, and Brain summary link.
+- **Brain** — Dedicated LLM Brain configuration and log tab: provider/preset selector (Ollama, OpenRouter, NVIDIA NIM, LM Studio, llama.cpp, vLLM, OpenAI, Anthropic, Gemini, and others), endpoint override, Model ID (switches to a dropdown of installed Ollama models after a successful connection test, with free-text fallback and `ollama pull` hint when missing), budget/rounds/allow-destructive controls, live **Test Connection** check (reports success/latency, missing model, auth failure, or unreachable without storing or displaying API keys), and a multi-round **Proposals Log** showing model rationale, executed vs safety-rail-dropped checks, verdicts, and findings.
 - **History** — Locally persisted past runs list, baseline diff selector, regression highlights (`newMisses`, `fixedMisses`, `newFalsePositives`, `fixedFalsePositives`), and category delta table.
 - **Corpus Browser** — Searchable browser over all corpus cases with category counts and injection-point distribution chart.
 

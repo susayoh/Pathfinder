@@ -1,6 +1,8 @@
+import type { BrainReportSummary } from '../brain/engine.js';
 import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
 import type { FollowUpResult } from '../followup/rules.js';
+import type { ReconReport } from '../recon/engine.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
 import type { CoverageMatrix } from './coverage-matrix.js';
 import type { SeverityLevel } from './severity.js';
@@ -150,6 +152,8 @@ export interface PathfinderReport {
   coverageMatrix?: CoverageMatrix;
   followUpSummary?: ReportFollowUpSummary;
   followUps?: FollowUpResult[];
+  brainSummary?: BrainReportSummary;
+  recon?: ReconReport;
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];
   unexpectedStatuses: ExecutedCaseResult[];
