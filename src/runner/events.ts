@@ -17,6 +17,7 @@ export type PathfinderEventType =
   | 'recon:service'
   | 'recon:exposure'
   | 'recon:complete'
+  | 'worker:status'
   | 'run:complete';
 
 export interface EventRequestSnapshot {
@@ -33,6 +34,7 @@ export interface RunStartEvent {
   target: string;
   dryRun: boolean;
   totalPlanned: number;
+  workerCount?: number;
 }
 
 export interface RouteDiscoveredEvent {
@@ -58,6 +60,7 @@ export interface CaseStartEvent {
   variationLabel: string;
   expectedVerdict: Verdict;
   route: string;
+  workerId?: number;
   request: EventRequestSnapshot;
 }
 
@@ -80,6 +83,7 @@ export interface CaseResultEvent {
   statusCode?: number;
   latencyMs: number;
   route: string;
+  workerId?: number;
   request: EventRequestSnapshot;
   bodyPreview?: string;
 }
@@ -225,6 +229,16 @@ export interface ReconCompleteEvent {
   exposuresCount: number;
 }
 
+export interface WorkerStatusEvent {
+  type: 'worker:status';
+  ts: string;
+  workerId: number;
+  state: 'busy' | 'idle';
+  completed: number;
+  currentCaseId?: string;
+  currentRoute?: string;
+}
+
 export type PathfinderEvent =
   | RunStartEvent
   | RouteDiscoveredEvent
@@ -240,6 +254,7 @@ export type PathfinderEvent =
   | ReconServiceEvent
   | ReconExposureEvent
   | ReconCompleteEvent
+  | WorkerStatusEvent
   | RunCompleteEvent;
 
 export type PathfinderEventSink = (event: PathfinderEvent) => void;

@@ -10,7 +10,9 @@ export type ReconExposureCheckId =
   | 'elasticsearch-unauth'
   | 'http-admin-panel'
   | 'smb-exposure'
-  | 'cleartext-protocol';
+  | 'cleartext-protocol'
+  | 'tls-certificate-analysis'
+  | 'dns-record-checks';
 
 export interface ReconExposureFinding {
   id: string;

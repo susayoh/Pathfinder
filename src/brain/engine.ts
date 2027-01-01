@@ -4,7 +4,7 @@ import { deriveSeverity, type SeverityLevel, type SeverityRulesConfig } from '..
 import type { PathfinderReport } from '../report/types.js';
 import { nowEventTs, type PathfinderEventSink } from '../runner/events.js';
 import { runTestCases, type ExecutedCaseResult } from '../runner/runner.js';
-import { enforceTargetSafety, loadScopeFile, type ScopeFile, type TargetSafetyOptions } from '../runner/safety.js';
+import { enforceTargetSafety, loadScopeFile, type ScopeFile, type TargetSafetyOptions, type VerifiedTarget } from '../runner/safety.js';
 import type { VerdictOptions } from '../runner/verdict.js';
 import type { SessionManager } from '../session/manager.js';
 import type { ExpandedTestCase } from '../variations/generator.js';
@@ -15,16 +15,28 @@ import {
   buildBrainUserPrompt,
   redactPromptText,
   type BrainPriorRoundEntry,
+  type BrainSummaryMemoryContext,
 } from './prompt.js';
 import {
   callBrainProvider,
   redactSecretValue,
-  resolveBrainApiKey,
   sanitizeEndpointForReport,
   type BrainMessage,
   type BrainProvider,
   type ResolvedBrainConfig,
 } from './providers.js';
+import {
+  createBudgetTracker,
+  resolveBrainRouter,
+  selectExpertForTask,
+  summarizeExpertBudgets,
+  type BrainExpertRole,
+  type BrainExpertSummary,
+  type BrainRoutingMap,
+  type BrainTaskType,
+  type ResolvedBrainExpert,
+  type ResolvedBrainRouter,
+} from './router.js';
 import { filterProposals, type ApprovedProposal, type ProposalSafetyReason } from './safety.js';
 import { parseBrainProposals } from './schema.js';
 
@@ -45,6 +57,9 @@ export interface BrainProposalRecord {
   failureKind: ExecutedCaseResult['failureKind'];
   severityLevel?: SeverityLevel;
   modelGenerated: true;
+  expertName?: string;
+  expertRole?: BrainExpertRole;
+  taskType?: BrainTaskType;
   errorSignatures?: string[];
   reflectionContexts?: string[];
   timingSlower?: boolean;
@@ -59,6 +74,8 @@ export interface BrainDroppedRecord {
   rationale: string;
   reasonCode: ProposalSafetyReason;
   reason: string;
+  expertName?: string;
+  taskType?: BrainTaskType;
 }
 
 export interface BrainReportSummary {
@@ -81,10 +98,16 @@ export interface BrainReportSummary {
   error?: string;
   records: BrainProposalRecord[];
   dropped: BrainDroppedRecord[];
+  /** Present when running with one or more routed experts. */
+  experts?: BrainExpertSummary[];
+  /** Active task-to-expert routing map. */
+  routing?: BrainRoutingMap;
 }
 
 export interface BrainExecutionOptions {
   config: ResolvedBrainConfig;
+  router?: ResolvedBrainRouter;
+  memoryContext?: BrainSummaryMemoryContext;
   targetUrl: string;
   safety?: TargetSafetyOptions;
   concurrency?: number;
@@ -106,14 +129,20 @@ export interface BrainExecutionOptions {
   extraSecrets?: readonly string[];
 }
 
-function toExpandedTestCase(approved: ApprovedProposal, id: string, round: number): ExpandedTestCase {
+function toExpandedTestCase(
+  approved: ApprovedProposal,
+  id: string,
+  round: number,
+  expert: ResolvedBrainExpert,
+  taskType: BrainTaskType,
+): ExpandedTestCase {
   const { proposal, normalizedPath, rawPath, sanitizedHeaders } = approved;
   const qIdx = rawPath.indexOf('?');
   const rawQuery = qIdx === -1 ? '' : rawPath.slice(qIdx + 1);
 
   const baseCase: TestCase = {
     id,
-    name: `[Brain R${round}] ${proposal.rationale.slice(0, 72)}`,
+    name: `[Brain R${round}:${expert.name}] ${proposal.rationale.slice(0, 64)}`,
     category: proposal.category,
     expectedVerdict: proposal.expectedVerdict,
     request: {
@@ -125,15 +154,15 @@ function toExpandedTestCase(approved: ApprovedProposal, id: string, round: numbe
       contentType: proposal.contentType,
       transport: 'http',
     },
-    tags: ['brain-generated', `brain-round-${round}`],
-    notes: `Model-generated follow-up check. Rationale: ${proposal.rationale} | Expected signal: ${proposal.expectedSignal}`,
+    tags: ['brain-generated', `brain-round-${round}`, `brain-expert-${expert.name}`, `brain-task-${taskType}`],
+    notes: `Model-generated follow-up check (${expert.name}/${taskType}). Rationale: ${proposal.rationale} | Expected signal: ${proposal.expectedSignal}`,
   };
 
   return {
     id,
     baseCase,
     variationId: 'brain',
-    variationLabel: 'Brain Proposal',
+    variationLabel: `Brain (${expert.name})`,
     request: {
       method: proposal.method,
       path: normalizedPath,
@@ -155,28 +184,58 @@ function resolveLoadedScope(safety?: TargetSafetyOptions): ScopeFile | undefined
   return safety.scope;
 }
 
+function routerFromLegacyConfig(config: ResolvedBrainConfig): ResolvedBrainRouter {
+  return resolveBrainRouter({
+    provider: config.provider,
+    preset: config.preset,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    apiKeyEnv: config.apiKeyEnv,
+    budget: config.budget,
+    rounds: config.rounds,
+    timeoutMs: config.timeoutMs,
+    temperature: config.temperature,
+    maxTokens: config.maxTokens,
+    allowDestructive: config.allowDestructive,
+    maxMalformedRetries: config.maxMalformedRetries,
+    extraHeaders: config.extraHeaders,
+  });
+}
+
+function taskNoteFor(taskType: BrainTaskType): string | undefined {
+  if (taskType === 'deep-analysis') {
+    return 'Task focus: DEEP ANALYSIS. Prioritize high/critical findings, error signatures, reflection contexts, and subtle bypasses with concise confirmation checks.';
+  }
+  if (taskType === 'critical-second-opinion') {
+    return 'Task focus: CRITICAL SECOND OPINION. Independently verify the most severe reported findings and flag any likely blind spots or missed edge cases.';
+  }
+  return 'Task focus: ROUTINE PROPOSALS. Focus on untested surfaces, mild anomalies, and targeted regression verification checks.';
+}
+
 /**
- * Executes optional multi-round LLM brain analysis over a completed PathfinderReport.
- * Never throws on unreachable providers or malformed model output — returns a structured
- * summary with status 'error' or 'skipped' so the primary run always completes cleanly.
+ * Executes optional multi-round, optionally multi-expert (MoE) LLM brain analysis
+ * over a completed PathfinderReport. Never throws on unreachable providers or malformed
+ * model output — returns a structured summary with status 'error' or 'skipped'.
  */
 export async function runBrainAnalysis(
   report: PathfinderReport,
   options: BrainExecutionOptions,
 ): Promise<{ summary: BrainReportSummary; executedResults: ExecutedCaseResult[] }> {
   const { config } = options;
-  const endpoint = sanitizeEndpointForReport(config.baseUrl);
+  const router = options.router ?? routerFromLegacyConfig(config);
+  const primaryExpert = router.experts[0]!;
+  const endpoint = sanitizeEndpointForReport(primaryExpert.baseUrl);
   const env = options.env ?? process.env;
   const emit = options.onEvent;
 
   const baseSummary: BrainReportSummary = {
     enabled: true,
     status: 'completed',
-    provider: config.provider,
-    preset: config.preset,
-    model: config.model,
+    provider: primaryExpert.provider,
+    preset: primaryExpert.preset,
+    model: primaryExpert.model,
     endpoint,
-    budget: config.budget,
+    budget: router.totalBudget,
     roundsConfigured: config.rounds,
     roundsCompleted: 0,
     proposalsGenerated: 0,
@@ -188,33 +247,37 @@ export async function runBrainAnalysis(
     budgetExhausted: false,
     records: [],
     dropped: [],
+    ...(router.isMultiExpert ? { routing: router.routing } : {}),
   };
 
-  let apiKey: string | undefined;
-  try {
-    apiKey = resolveBrainApiKey(config, env);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+  const { states: budgetStates, apiKeys } = createBudgetTracker(router, env);
+  const readyExperts = router.experts.filter((e) => !budgetStates.get(e.name)?.skippedReason);
+
+  if (readyExperts.length === 0) {
+    const firstErr = budgetStates.get(primaryExpert.name)?.skippedReason ?? 'No brain experts available.';
     return {
       summary: {
         ...baseSummary,
         status: 'skipped',
-        error: redactPromptText(msg, options.extraSecrets),
+        error: redactPromptText(firstErr, options.extraSecrets),
+        ...(router.isMultiExpert ? { experts: summarizeExpertBudgets(budgetStates) } : {}),
       },
       executedResults: [],
     };
   }
 
-  let verifiedTarget;
+  let verifiedTarget: VerifiedTarget;
   try {
     verifiedTarget = enforceTargetSafety(options.targetUrl, options.safety);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const firstKey = apiKeys.values().next().value as string | undefined;
     return {
       summary: {
         ...baseSummary,
         status: 'skipped',
-        error: redactSecretValue(msg, apiKey),
+        error: redactSecretValue(msg, firstKey),
+        ...(router.isMultiExpert ? { experts: summarizeExpertBudgets(budgetStates) } : {}),
       },
       executedResults: [],
     };
@@ -222,48 +285,61 @@ export async function runBrainAnalysis(
 
   const loadedScope = resolveLoadedScope(options.safety);
   const secretList: string[] = [...(options.extraSecrets ?? [])];
-  if (apiKey) secretList.push(apiKey);
+  for (const key of apiKeys.values()) {
+    if (key) secretList.push(key);
+  }
 
   const seenFingerprints = new Set<string>();
   const priorRoundResults: BrainPriorRoundEntry[] = [];
   const allExecutedResults: ExecutedCaseResult[] = [];
-  let remainingBudget = config.budget;
+  let proposalSeq = 0;
 
-  for (let round = 1; round <= config.rounds; round++) {
-    if (remainingBudget <= 0) {
+  async function executeExpertPass(
+    expert: ResolvedBrainExpert,
+    taskType: BrainTaskType,
+    round: number,
+    maxRounds: number,
+  ): Promise<{ providerFailed: boolean; generatedCount: number }> {
+    const state = budgetStates.get(expert.name)!;
+    const apiKey = apiKeys.get(expert.name);
+    if (state.remaining <= 0) {
       baseSummary.budgetExhausted = true;
-      break;
+      return { providerFailed: false, generatedCount: 0 };
     }
 
     const summaryPayload = buildBrainSummary(report, {
       extraSecrets: secretList,
       priorRoundResults,
+      memoryContext: options.memoryContext,
     });
     const messages: BrainMessage[] = [
       { role: 'system', content: BRAIN_SYSTEM_PROMPT },
       {
         role: 'user',
         content: buildBrainUserPrompt(summaryPayload, {
-          remainingBudget,
+          remainingBudget: state.remaining,
           round,
-          maxRounds: config.rounds,
+          maxRounds,
+          taskNote: router.isMultiExpert ? taskNoteFor(taskType) : undefined,
         }),
       },
     ];
 
     let parsedProposals: ReturnType<typeof parseBrainProposals> | null = null;
     let providerFailed = false;
+    state.calls += 1;
 
-    for (let attempt = 0; attempt <= config.maxMalformedRetries; attempt++) {
+    for (let attempt = 0; attempt <= expert.maxMalformedRetries; attempt++) {
       let rawText: string;
       try {
-        rawText = await callBrainProvider(config, messages, {
+        rawText = await callBrainProvider(expert, messages, {
           apiKey,
           fetchImpl: options.fetchImpl,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        baseSummary.status = baseSummary.roundsCompleted > 0 ? 'completed' : 'error';
+        state.errors += 1;
+        baseSummary.status = baseSummary.roundsCompleted > 0 || baseSummary.proposalsExecuted > 0 ? 'completed' : 'error';
         baseSummary.error = redactSecretValue(redactPromptText(msg, secretList), apiKey);
         providerFailed = true;
         break;
@@ -275,40 +351,37 @@ export async function runBrainAnalysis(
         break;
       }
 
-      if (attempt < config.maxMalformedRetries) {
+      if (attempt < expert.maxMalformedRetries) {
         baseSummary.malformedRetries += 1;
         messages.push({ role: 'assistant', content: rawText.slice(0, 2000) });
         messages.push({ role: 'user', content: buildBrainRetryPrompt(parsed.error) });
       } else {
         baseSummary.malformedRetries += 1;
-        baseSummary.error = `Skipped round ${round} after ${config.maxMalformedRetries} retries: ${parsed.error}`;
+        baseSummary.error = `Skipped round ${round} after ${expert.maxMalformedRetries} retries (${expert.name}): ${parsed.error}`;
         parsedProposals = { ok: false, error: parsed.error };
       }
     }
 
-    if (providerFailed) {
-      break;
+    if (providerFailed || !parsedProposals || !parsedProposals.ok) {
+      return { providerFailed, generatedCount: 0 };
     }
 
-    baseSummary.roundsCompleted = round;
-
-    if (!parsedProposals || !parsedProposals.ok) {
-      continue;
-    }
-
-    baseSummary.proposalsGenerated += parsedProposals.proposals.length;
-    if (parsedProposals.proposals.length === 0) {
-      break;
+    const generatedCount = parsedProposals.proposals.length;
+    state.proposalsGenerated += generatedCount;
+    baseSummary.proposalsGenerated += generatedCount;
+    if (generatedCount === 0) {
+      return { providerFailed: false, generatedCount: 0 };
     }
 
     const filtered = filterProposals(parsedProposals.proposals, verifiedTarget, {
-      allowDestructive: config.allowDestructive,
+      allowDestructive: router.allowDestructive,
       scope: loadedScope,
-      remainingBudget,
+      remainingBudget: state.remaining,
       seenFingerprints,
     });
 
     for (const d of filtered.dropped) {
+      state.proposalsDropped += 1;
       baseSummary.proposalsDropped += 1;
       if (d.reasonCode === 'budget-exhausted') {
         baseSummary.budgetExhausted = true;
@@ -321,6 +394,7 @@ export async function runBrainAnalysis(
         rationale: d.proposal.rationale,
         reasonCode: d.reasonCode,
         reason: d.reason,
+        ...(router.isMultiExpert ? { expertName: expert.name, taskType } : {}),
       });
       emit?.({
         type: 'brain:proposal',
@@ -335,16 +409,20 @@ export async function runBrainAnalysis(
     }
 
     if (filtered.approved.length === 0) {
-      if (baseSummary.budgetExhausted) break;
-      continue;
+      if (state.remaining <= 0) baseSummary.budgetExhausted = true;
+      return { providerFailed: false, generatedCount };
     }
 
+    state.proposalsApproved += filtered.approved.length;
+    state.used += filtered.approved.length;
+    state.remaining = Math.max(0, state.allocated - state.used);
     baseSummary.proposalsApproved += filtered.approved.length;
-    remainingBudget -= filtered.approved.length;
 
-    const expandedCases = filtered.approved.map((item, idx) =>
-      toExpandedTestCase(item, `brain-r${round}-p${idx + 1}`, round),
-    );
+    const expandedCases = filtered.approved.map((item) => {
+      proposalSeq += 1;
+      const id = router.isMultiExpert ? `brain-r${round}-${expert.name}-p${proposalSeq}` : `brain-r${round}-p${proposalSeq}`;
+      return toExpandedTestCase(item, id, round, expert, taskType);
+    });
 
     const metaById = new Map<string, ApprovedProposal>();
     expandedCases.forEach((tc, idx) => {
@@ -396,9 +474,11 @@ export async function runBrainAnalysis(
         res.severity = severity;
       }
       if (isFinding) {
+        state.findingsProduced += 1;
         baseSummary.findingsProduced += 1;
       }
 
+      state.proposalsExecuted += 1;
       baseSummary.proposalsExecuted += 1;
       allExecutedResults.push(res);
 
@@ -423,6 +503,7 @@ export async function runBrainAnalysis(
         failureKind: res.failureKind,
         severityLevel: severity?.level,
         modelGenerated: true,
+        ...(router.isMultiExpert ? { expertName: expert.name, expertRole: expert.role, taskType } : {}),
         errorSignatures: errorSignatures.length > 0 ? errorSignatures : undefined,
         reflectionContexts,
         timingSlower: timingSlower || undefined,
@@ -464,9 +545,71 @@ export async function runBrainAnalysis(
       });
     }
 
-    if (remainingBudget <= 0) {
+    if (state.remaining <= 0) {
       baseSummary.budgetExhausted = true;
     }
+
+    return { providerFailed: false, generatedCount };
+  }
+
+  // Primary routine proposal rounds
+  for (let round = 1; round <= config.rounds; round++) {
+    const expert = selectExpertForTask(router, 'routine-proposals', budgetStates);
+    if (!expert) {
+      baseSummary.budgetExhausted = true;
+      break;
+    }
+
+    const res = await executeExpertPass(expert, 'routine-proposals', round, config.rounds);
+    if (res.providerFailed) break;
+    baseSummary.roundsCompleted = round;
+    if (res.generatedCount === 0) break;
+  }
+
+  // Multi-expert routed follow-up passes when distinct experts are configured
+  if (router.isMultiExpert) {
+    const allFindings = [
+      ...report.misses,
+      ...report.falsePositives,
+      ...allExecutedResults.filter((r) => r.failureKind === 'miss' || r.failureKind === 'false-positive'),
+    ];
+    const hasHighOrCritical = allFindings.some(
+      (f) => f.severity?.level === 'high' || f.severity?.level === 'critical',
+    );
+    const hasCritical = allFindings.some((f) => f.severity?.level === 'critical');
+
+    const routineName = router.routing.routineProposals;
+    if (hasHighOrCritical && router.routing.deepAnalysis !== routineName) {
+      const deepExpert = selectExpertForTask(router, 'deep-analysis', budgetStates, {
+        allowFallback: false,
+      });
+      if (deepExpert) {
+        await executeExpertPass(deepExpert, 'deep-analysis', baseSummary.roundsCompleted + 1, baseSummary.roundsCompleted + 1);
+      }
+    }
+
+    const secondOpinionName = router.routing.criticalSecondOpinion;
+    if (
+      hasCritical &&
+      secondOpinionName &&
+      secondOpinionName !== routineName &&
+      secondOpinionName !== router.routing.deepAnalysis
+    ) {
+      const cloudExpert = selectExpertForTask(router, 'critical-second-opinion', budgetStates, {
+        allowFallback: false,
+      });
+      if (cloudExpert) {
+        await executeExpertPass(
+          cloudExpert,
+          'critical-second-opinion',
+          baseSummary.roundsCompleted + 1,
+          baseSummary.roundsCompleted + 1,
+        );
+      }
+    }
+
+    baseSummary.experts = summarizeExpertBudgets(budgetStates);
+    baseSummary.routing = router.routing;
   }
 
   return {

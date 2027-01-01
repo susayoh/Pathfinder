@@ -8,4 +8,5 @@ export * from './followup/index.js';
 export * from './session/index.js';
 export * from './brain/index.js';
 export * from './recon/index.js';
+export * from './memory/index.js';
 export * from './selftest/index.js';

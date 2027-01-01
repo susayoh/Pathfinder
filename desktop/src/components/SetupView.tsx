@@ -577,6 +577,58 @@ export function SetupView({
                     />
                   </button>
                 </div>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-[12px] font-medium text-neutral-200">TLS / Certificate Analysis</div>
+                    <div className="text-[11px] text-neutral-500">
+                      Read-only protocol, cipher, expiry, and SAN checks
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(config.reconTls)}
+                    aria-label="Toggle TLS Certificate Analysis"
+                    onClick={() => onConfigChange({ ...config, reconTls: !config.reconTls })}
+                    className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition-colors ${
+                      config.reconTls
+                        ? 'border-neutral-300 bg-neutral-200/25'
+                        : 'border-[#333333] bg-[#1a1a1a]'
+                    }`}
+                  >
+                    <span
+                      className={`block h-3.5 w-3.5 rounded-full transition-transform ${
+                        config.reconTls ? 'translate-x-4 bg-neutral-100' : 'translate-x-0.5 bg-neutral-500'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-[12px] font-medium text-neutral-200">DNS Record Checks</div>
+                    <div className="text-[11px] text-neutral-500">
+                      A/AAAA/MX/NS/TXT and SPF/DMARC hygiene advisories
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(config.reconDns)}
+                    aria-label="Toggle DNS Record Checks"
+                    onClick={() => onConfigChange({ ...config, reconDns: !config.reconDns })}
+                    className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition-colors ${
+                      config.reconDns
+                        ? 'border-neutral-300 bg-neutral-200/25'
+                        : 'border-[#333333] bg-[#1a1a1a]'
+                    }`}
+                  >
+                    <span
+                      className={`block h-3.5 w-3.5 rounded-full transition-transform ${
+                        config.reconDns ? 'translate-x-4 bg-neutral-100' : 'translate-x-0.5 bg-neutral-500'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             )}
           </section>
@@ -647,8 +699,11 @@ export function SetupView({
                   type="number"
                   min={1}
                   max={32}
-                  value={config.concurrency}
-                  onChange={(e) => onConfigChange({ ...config, concurrency: Math.max(1, Number(e.target.value) || 1) })}
+                  value={config.workers ?? config.concurrency}
+                  onChange={(e) => {
+                    const n = Math.max(1, Math.min(64, Number(e.target.value) || 1));
+                    onConfigChange({ ...config, concurrency: n, workers: n });
+                  }}
                   className="w-full rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-3 py-1.5 font-mono text-[12px] tabular-nums text-neutral-100 focus:border-neutral-400 focus:outline-none"
                 />
               </label>

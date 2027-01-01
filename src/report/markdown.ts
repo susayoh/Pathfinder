@@ -435,16 +435,40 @@ export function renderMarkdownReport(report: PathfinderReport): string {
       lines.push(`- **Note:** ${escapeCell(bs.error)}`);
       lines.push('');
     }
+    if (bs.experts && bs.experts.length > 0) {
+      lines.push('### Routed Brain Experts');
+      lines.push('');
+      lines.push('| Expert | Role | Provider / Model | Calls | Budget Used | Executed | Findings | Errors |');
+      lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |');
+      for (const ex of bs.experts) {
+        lines.push(
+          `| \`${escapeCell(ex.name)}\` | \`${ex.role}\` | \`${escapeCell(ex.preset ?? ex.provider)}\` / \`${escapeCell(ex.model)}\` | ${ex.calls} | ${ex.budgetUsed}/${ex.budgetAllocated} | ${ex.proposalsExecuted} | ${ex.findingsProduced} | ${ex.errors} |`,
+        );
+      }
+      lines.push('');
+    }
     if (bs.records.length > 0) {
       lines.push('### Executed Brain Proposals');
       lines.push('');
-      lines.push('| ID | Round | Method & Path | Category | Status | Outcome | Severity | Rationale | Expected Signal |');
-      lines.push('| --- | ---: | --- | --- | ---: | --- | --- | --- | --- |');
-      for (const rec of bs.records) {
-        const sevCell = rec.severityLevel ? `\`${rec.severityLevel}\`` : '—';
-        lines.push(
-          `| \`${escapeCell(rec.id)}\` | ${rec.round} | \`${rec.method} ${escapeCell(rec.path)}\` | \`${rec.category}\` | ${rec.statusCode ?? 'ERR'} | \`${rec.actualOutcome}\` | ${sevCell} | ${escapeCell(rec.rationale)} | ${escapeCell(rec.expectedSignal)} |`,
-        );
+      const hasExperts = bs.records.some((r) => Boolean(r.expertName));
+      if (hasExperts) {
+        lines.push('| ID | Round | Expert | Task | Method & Path | Category | Status | Outcome | Severity | Rationale |');
+        lines.push('| --- | ---: | --- | --- | --- | --- | ---: | --- | --- | --- |');
+        for (const rec of bs.records) {
+          const sevCell = rec.severityLevel ? `\`${rec.severityLevel}\`` : '—';
+          lines.push(
+            `| \`${escapeCell(rec.id)}\` | ${rec.round} | \`${escapeCell(rec.expertName ?? 'default')}\` | \`${rec.taskType ?? 'routine-proposals'}\` | \`${rec.method} ${escapeCell(rec.path)}\` | \`${rec.category}\` | ${rec.statusCode ?? 'ERR'} | \`${rec.actualOutcome}\` | ${sevCell} | ${escapeCell(rec.rationale)} |`,
+          );
+        }
+      } else {
+        lines.push('| ID | Round | Method & Path | Category | Status | Outcome | Severity | Rationale | Expected Signal |');
+        lines.push('| --- | ---: | --- | --- | ---: | --- | --- | --- | --- |');
+        for (const rec of bs.records) {
+          const sevCell = rec.severityLevel ? `\`${rec.severityLevel}\`` : '—';
+          lines.push(
+            `| \`${escapeCell(rec.id)}\` | ${rec.round} | \`${rec.method} ${escapeCell(rec.path)}\` | \`${rec.category}\` | ${rec.statusCode ?? 'ERR'} | \`${rec.actualOutcome}\` | ${sevCell} | ${escapeCell(rec.rationale)} | ${escapeCell(rec.expectedSignal)} |`,
+          );
+        }
       }
       lines.push('');
     }

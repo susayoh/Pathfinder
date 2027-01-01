@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, Plug, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, Plug, Plus, Trash2, XCircle } from 'lucide-react';
 import type {
   BrainConnectionTestResult,
   BrainDroppedRecord,
+  BrainExpertConfig,
+  BrainExpertRole,
   BrainProposalRecord,
+  BrainRoutingConfig,
   RunConfig,
   RunHistoryEntry,
   SeverityLevel,
@@ -46,6 +49,102 @@ export function BrainView({
   const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [manualModelEntry, setManualModelEntry] = useState(false);
   const [copiedPull, setCopiedPull] = useState(false);
+  const [expertTesting, setExpertTesting] = useState<Record<number, boolean>>({});
+  const [expertResults, setExpertResults] = useState<Record<number, BrainConnectionTestResult>>({});
+
+  const experts: BrainExpertConfig[] = config.brainExperts ?? [];
+  const routing: BrainRoutingConfig = config.brainRouting ?? {};
+
+  function updateExperts(nextExperts: BrainExpertConfig[], nextRouting?: BrainRoutingConfig) {
+    const validNames = new Set(nextExperts.map((e) => e.name));
+    const currentRouting = nextRouting ?? routing;
+    const prunedRouting: BrainRoutingConfig = {
+      ...(currentRouting.routineProposals && validNames.has(currentRouting.routineProposals)
+        ? { routineProposals: currentRouting.routineProposals }
+        : {}),
+      ...(currentRouting.deepAnalysis && validNames.has(currentRouting.deepAnalysis)
+        ? { deepAnalysis: currentRouting.deepAnalysis }
+        : {}),
+      ...(currentRouting.criticalSecondOpinion && validNames.has(currentRouting.criticalSecondOpinion)
+        ? { criticalSecondOpinion: currentRouting.criticalSecondOpinion }
+        : {}),
+    };
+    onConfigChange({
+      ...config,
+      brainExperts: nextExperts,
+      brainRouting: prunedRouting,
+    });
+  }
+
+  function handleAddExpert() {
+    const baseIdx = experts.length + 1;
+    const defaultRole: BrainExpertRole =
+      experts.length === 0 ? 'fast' : experts.length === 1 ? 'strong' : 'cloud';
+    const preset = findBrainPreset(config.brainProvider);
+    const used = new Set(experts.map((e) => e.name));
+    let name = `${defaultRole}-${baseIdx}`;
+    let suffix = baseIdx;
+    while (used.has(name)) {
+      suffix += 1;
+      name = `${defaultRole}-${suffix}`;
+    }
+    const nextExpert: BrainExpertConfig = {
+      name,
+      role: defaultRole,
+      preset: preset.id,
+      model: config.brainModel || preset.defaultModel || 'qwen2.5:7b',
+      baseUrl: config.brainBaseUrl || undefined,
+      budget: Math.max(5, Math.floor(config.brainBudget / Math.max(1, experts.length + 1))),
+    };
+    updateExperts([...experts, nextExpert]);
+  }
+
+  function handleUpdateExpert(index: number, patch: Partial<BrainExpertConfig>) {
+    const prevName = experts[index]?.name;
+    const nextExperts = experts.map((ex, i) => (i === index ? { ...ex, ...patch } : ex));
+    if (patch.name && prevName && patch.name !== prevName) {
+      const renamedRouting: BrainRoutingConfig = {
+        routineProposals:
+          routing.routineProposals === prevName ? patch.name : routing.routineProposals,
+        deepAnalysis: routing.deepAnalysis === prevName ? patch.name : routing.deepAnalysis,
+        criticalSecondOpinion:
+          routing.criticalSecondOpinion === prevName ? patch.name : routing.criticalSecondOpinion,
+      };
+      updateExperts(nextExperts, renamedRouting);
+      return;
+    }
+    updateExperts(nextExperts);
+  }
+
+  function handleRemoveExpert(index: number) {
+    const nextExperts = experts.filter((_, i) => i !== index);
+    setExpertResults((prev) => {
+      const next: Record<number, BrainConnectionTestResult> = {};
+      Object.entries(prev).forEach(([k, v]) => {
+        const idx = Number(k);
+        if (idx < index) next[idx] = v;
+        else if (idx > index) next[idx - 1] = v;
+      });
+      return next;
+    });
+    updateExperts(nextExperts);
+  }
+
+  async function handleTestExpert(index: number) {
+    const ex = experts[index];
+    if (!ex) return;
+    setExpertTesting((prev) => ({ ...prev, [index]: true }));
+    try {
+      const res = await testBrainConnection({
+        provider: ex.preset,
+        model: ex.model,
+        baseUrl: ex.baseUrl,
+      });
+      setExpertResults((prev) => ({ ...prev, [index]: res }));
+    } finally {
+      setExpertTesting((prev) => ({ ...prev, [index]: false }));
+    }
+  }
 
   const runsWithBrain = useMemo(
     () => history.filter((h) => Boolean(h.report.brainSummary)),
@@ -413,6 +512,287 @@ export function BrainView({
         )}
       </section>
 
+      {/* Multi-Model Experts & Routing (Mixture of Experts) */}
+      <section className="rounded-lg border border-[#242424] bg-[#121212] p-5 space-y-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[15px] font-semibold text-neutral-100">Experts &amp; Routing</h2>
+            <p className="mt-0.5 text-[12px] text-neutral-500">
+              Optionally define multiple named experts to route routine proposals, deep finding analysis, and critical second opinions across models. Leave empty to use the single provider above.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleAddExpert}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-3.5 py-2 text-[12px] font-medium text-neutral-200 transition-colors hover:border-neutral-500"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add Expert
+          </button>
+        </div>
+
+        {experts.length === 0 ? (
+          <div className="rounded-md border border-dashed border-[#2a2a2a] bg-[#0a0a0a] px-4 py-6 text-center text-[12px] text-neutral-500">
+            No named experts configured — Pathfinder uses the single default provider above for all tasks.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="space-y-3">
+              {experts.map((expert, idx) => {
+                const exPreset = findBrainPreset(expert.preset);
+                const exTesting = Boolean(expertTesting[idx]);
+                const exResult = expertResults[idx];
+                return (
+                  <div
+                    key={idx}
+                    className="rounded-md border border-[#242424] bg-[#0a0a0a] p-4 space-y-3"
+                  >
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-12 md:items-end">
+                      <label className="block space-y-1 md:col-span-2">
+                        <span className="text-[11px] font-medium text-neutral-400">Name</span>
+                        <input
+                          type="text"
+                          aria-label={`Expert ${idx + 1} name`}
+                          value={expert.name}
+                          onChange={(e) =>
+                            handleUpdateExpert(idx, {
+                              name: e.target.value.replace(/[^a-zA-Z0-9._-]/g, ''),
+                            })
+                          }
+                          placeholder="fast-local"
+                          className="w-full rounded-md border border-[#2a2a2a] bg-[#121212] px-2.5 py-1.5 font-mono text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        />
+                      </label>
+
+                      <label className="block space-y-1 md:col-span-2">
+                        <span className="text-[11px] font-medium text-neutral-400">Role</span>
+                        <select
+                          aria-label={`Expert ${idx + 1} role`}
+                          value={expert.role}
+                          onChange={(e) =>
+                            handleUpdateExpert(idx, { role: e.target.value as BrainExpertRole })
+                          }
+                          className="w-full rounded-md border border-[#2a2a2a] bg-[#121212] px-2.5 py-1.5 text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        >
+                          <option value="fast">fast</option>
+                          <option value="strong">strong</option>
+                          <option value="cloud">cloud</option>
+                          <option value="general">general</option>
+                        </select>
+                      </label>
+
+                      <label className="block space-y-1 md:col-span-2">
+                        <span className="text-[11px] font-medium text-neutral-400">Provider</span>
+                        <select
+                          aria-label={`Expert ${idx + 1} provider`}
+                          value={expert.preset}
+                          onChange={(e) => {
+                            const nextPreset = findBrainPreset(e.target.value);
+                            setExpertResults((prev) => {
+                              const copy = { ...prev };
+                              delete copy[idx];
+                              return copy;
+                            });
+                            handleUpdateExpert(idx, {
+                              preset: e.target.value,
+                              model: nextPreset.defaultModel || expert.model,
+                              baseUrl: undefined,
+                            });
+                          }}
+                          className="w-full rounded-md border border-[#2a2a2a] bg-[#121212] px-2.5 py-1.5 text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        >
+                          {BRAIN_PRESETS.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block space-y-1 md:col-span-2">
+                        <span className="text-[11px] font-medium text-neutral-400">Model</span>
+                        <input
+                          type="text"
+                          aria-label={`Expert ${idx + 1} model`}
+                          value={expert.model}
+                          onChange={(e) => handleUpdateExpert(idx, { model: e.target.value })}
+                          placeholder={exPreset.defaultModel || 'model-id'}
+                          className="w-full rounded-md border border-[#2a2a2a] bg-[#121212] px-2.5 py-1.5 font-mono text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        />
+                      </label>
+
+                      <label className="block space-y-1 md:col-span-2">
+                        <span className="text-[11px] font-medium text-neutral-400">Endpoint (optional)</span>
+                        <input
+                          type="text"
+                          aria-label={`Expert ${idx + 1} endpoint`}
+                          value={expert.baseUrl ?? ''}
+                          onChange={(e) =>
+                            handleUpdateExpert(idx, {
+                              baseUrl: e.target.value.trim() || undefined,
+                            })
+                          }
+                          placeholder="Default"
+                          className="w-full rounded-md border border-[#2a2a2a] bg-[#121212] px-2.5 py-1.5 font-mono text-[12px] text-neutral-100 placeholder:text-neutral-600 focus:border-neutral-400 focus:outline-none"
+                        />
+                      </label>
+
+                      <label className="block space-y-1 md:col-span-1">
+                        <span className="text-[11px] font-medium text-neutral-400">Budget</span>
+                        <input
+                          type="number"
+                          aria-label={`Expert ${idx + 1} budget`}
+                          min={0}
+                          max={200}
+                          value={expert.budget}
+                          onChange={(e) =>
+                            handleUpdateExpert(idx, {
+                              budget: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-full rounded-md border border-[#2a2a2a] bg-[#121212] px-2 py-1.5 font-mono text-[12px] tabular-nums text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                        />
+                      </label>
+
+                      <div className="flex items-center justify-end gap-1.5 md:col-span-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleTestExpert(idx)}
+                          disabled={exTesting}
+                          title="Test expert connection"
+                          aria-label={`Test connection for ${expert.name || `expert ${idx + 1}`}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#2a2a2a] bg-[#121212] text-neutral-300 hover:border-neutral-500 hover:text-neutral-100 disabled:opacity-50"
+                        >
+                          {exTesting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Plug className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveExpert(idx)}
+                          title="Remove expert"
+                          aria-label={`Remove ${expert.name || `expert ${idx + 1}`}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#2a2a2a] bg-[#121212] text-neutral-400 hover:border-red-500/40 hover:text-red-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-neutral-500">
+                        {exPreset.envHint} · credentials read from environment only
+                      </span>
+                      {exResult && (
+                        <span
+                          role="status"
+                          className={`inline-flex items-center gap-1.5 font-mono ${
+                            exResult.ok
+                              ? 'text-emerald-400'
+                              : exResult.status === 'model-missing'
+                                ? 'text-amber-400'
+                                : 'text-red-400'
+                          }`}
+                        >
+                          {exResult.ok ? (
+                            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          ) : exResult.status === 'model-missing' ? (
+                            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                          ) : (
+                            <XCircle className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          {STATUS_LABEL[exResult.status]} ({exResult.latencyMs}ms) — {exResult.message}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Task Routing Rules */}
+            <div className="grid grid-cols-1 gap-3 border-t border-[#242424] pt-4 md:grid-cols-3">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-neutral-400">Routine proposals</span>
+                <select
+                  aria-label="Route routine proposals"
+                  value={routing.routineProposals ?? ''}
+                  onChange={(e) =>
+                    onConfigChange({
+                      ...config,
+                      brainRouting: {
+                        ...routing,
+                        routineProposals: e.target.value || undefined,
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-2.5 py-1.5 text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                >
+                  <option value="">Auto (fast → general → first)</option>
+                  {experts.map((ex) => (
+                    <option key={ex.name} value={ex.name}>
+                      {ex.name} ({ex.role})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-neutral-400">Deep finding analysis</span>
+                <select
+                  aria-label="Route deep finding analysis"
+                  value={routing.deepAnalysis ?? ''}
+                  onChange={(e) =>
+                    onConfigChange({
+                      ...config,
+                      brainRouting: {
+                        ...routing,
+                        deepAnalysis: e.target.value || undefined,
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-2.5 py-1.5 text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                >
+                  <option value="">Auto (strong → cloud → first)</option>
+                  {experts.map((ex) => (
+                    <option key={ex.name} value={ex.name}>
+                      {ex.name} ({ex.role})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-neutral-400">Critical second opinion</span>
+                <select
+                  aria-label="Route critical second opinion"
+                  value={routing.criticalSecondOpinion ?? ''}
+                  onChange={(e) =>
+                    onConfigChange({
+                      ...config,
+                      brainRouting: {
+                        ...routing,
+                        criticalSecondOpinion: e.target.value || undefined,
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-2.5 py-1.5 text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+                >
+                  <option value="">Auto (optional cloud expert)</option>
+                  {experts.map((ex) => (
+                    <option key={ex.name} value={ex.name}>
+                      {ex.name} ({ex.role})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Proposals Log */}
       <section className="rounded-lg border border-[#242424] bg-[#121212]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#242424] px-5 py-4">
@@ -482,6 +862,51 @@ export function BrainView({
                 </div>
               )}
 
+              {summary.experts && summary.experts.length > 0 && (
+                <div className="overflow-x-auto rounded-md border border-[#242424] bg-[#0a0a0a]">
+                  <table className="w-full border-collapse text-left font-mono text-[11px]">
+                    <thead className="border-b border-[#242424] bg-[#0f0f0f] text-[10px] uppercase tracking-wider text-neutral-500">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Expert</th>
+                        <th className="px-3 py-2 font-medium">Role</th>
+                        <th className="px-3 py-2 font-medium">Model</th>
+                        <th className="px-3 py-2 text-right font-medium">Budget</th>
+                        <th className="px-3 py-2 text-right font-medium">Executed</th>
+                        <th className="px-3 py-2 text-right font-medium">Dropped</th>
+                        <th className="px-3 py-2 text-right font-medium">Findings</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1f1f1f]">
+                      {summary.experts.map((ex) => (
+                        <tr key={ex.name} className="hover:bg-[#141414]">
+                          <td className="px-3 py-2 text-neutral-200">{ex.name}</td>
+                          <td className="px-3 py-2 text-neutral-400">{ex.role}</td>
+                          <td className="px-3 py-2 text-neutral-300">
+                            {ex.preset ?? ex.provider} / {ex.model}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-neutral-300">
+                            {ex.budgetUsed}/{ex.budgetAllocated}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-neutral-300">
+                            {ex.proposalsExecuted}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-neutral-500">
+                            {ex.proposalsDropped}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right tabular-nums ${
+                              ex.findingsProduced > 0 ? 'text-red-400' : 'text-neutral-500'
+                            }`}
+                          >
+                            {ex.findingsProduced}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               {groupedRounds.length === 0 ? (
                 <div className="py-8 text-center text-[13px] text-neutral-500">
                   This Brain run produced no proposals.
@@ -519,6 +944,12 @@ export function BrainView({
                                     <td className="whitespace-nowrap px-3.5 py-3 font-mono text-[11px]">
                                       <div className="text-neutral-200">{rec.id}</div>
                                       <div className="mt-0.5 text-neutral-500">{rec.category}</div>
+                                      {rec.expertName && (
+                                        <div className="mt-0.5 text-[10px] text-neutral-400">
+                                          {rec.expertName}
+                                          {rec.taskType ? ` · ${rec.taskType}` : ''}
+                                        </div>
+                                      )}
                                     </td>
                                     <td className="max-w-[280px] break-all px-3 py-3 font-mono text-[11px] text-neutral-300">
                                       <span className="mr-1.5 text-neutral-500">{rec.method}</span>
@@ -592,6 +1023,11 @@ export function BrainView({
                                   </div>
                                   <div className="mt-0.5 text-[11px] text-neutral-500">
                                     {d.reason}
+                                    {d.expertName && (
+                                      <span className="ml-2 font-mono text-neutral-400">
+                                        [{d.expertName}{d.taskType ? ` · ${d.taskType}` : ''}]
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                                 <span className="shrink-0 font-mono text-[11px] text-amber-400">

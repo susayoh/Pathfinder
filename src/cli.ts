@@ -9,11 +9,29 @@ import {
   formatBrainConnectionResult,
   loadBrainConfig,
   resolveBrainConfig,
+  resolveBrainRouter,
   runBrainAnalysis,
   testBrainConnection,
   type BrainConfigInput,
 } from './brain/index.js';
-import { ALL_CATEGORIES, analyzeCorpus, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
+import {
+  ALL_CATEGORIES,
+  analyzeCorpus,
+  ATTACK_CATEGORIES,
+  loadCorpus,
+  loadCorpusWithExtensions,
+  promoteCases,
+  type AttackCategory,
+  type PromotionCandidate,
+  type TestCategory,
+} from './corpus/index.js';
+import {
+  buildMemoryContext,
+  exportMemoryJson,
+  getKnownActiveCaseIds,
+  loadTargetMemory,
+  recordRunToMemory,
+} from './memory/index.js';
 import { crawlTargetSurfaces, generateCasesFromSurfaceMap, type CoverageSummary } from './coverage/index.js';
 import { loadFollowUpRules } from './followup/index.js';
 import {
@@ -99,6 +117,10 @@ const VALUE_FLAGS = new Set([
   'recon-ports',
   'recon-timeout-ms',
   'recon-concurrency',
+  'workers',
+  'memory-file',
+  'memory-export',
+  'corpus-ext',
 ]);
 
 function defaultCorpusDir(): string {
@@ -614,6 +636,8 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
       timeoutMs: parseNumberFlag(parsed, 'recon-timeout-ms', 800),
       rateLimitRps: parseNumberFlag(parsed, 'rps', 0),
       serviceChecks: !parsed.booleans.has('no-recon-checks'),
+      tlsCheck: parsed.booleans.has('recon-tls'),
+      dnsCheck: parsed.booleans.has('recon-dns'),
       safety: { scope, hardAllowlist },
       authorization: resolvedAuth.authorization,
       onEvent: emitEvent,
@@ -633,11 +657,24 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     }
   }
 
-  const loaded = loadCorpus(corpusPath, {
+  const corpusExtPath = getOne(parsed, 'corpus-ext');
+  const includePromoted = !parsed.booleans.has('no-corpus-ext');
+  const loaded = loadCorpusWithExtensions(corpusPath, {
     categories,
     tags: tags.length > 0 ? tags : undefined,
     includeClean: !parsed.booleans.has('no-clean'),
+    extensionPath: corpusExtPath,
+    includePromoted,
   });
+
+  const memoryEnabled = !parsed.booleans.has('no-memory');
+  const memoryStorePath = getOne(parsed, 'memory-file');
+  const priorMemory = memoryEnabled
+    ? loadTargetMemory(targetUrl, { storePath: memoryStorePath })
+    : null;
+  const memoryContext = buildMemoryContext(priorMemory);
+  const skipKnownFindings = parsed.booleans.has('skip-known-findings');
+  const knownActiveIds = skipKnownFindings ? getKnownActiveCaseIds(priorMemory) : new Set<string>();
 
   const timeoutMs = parseNumberFlag(parsed, 'timeout-ms', 5000);
   const sessionConfigPath = getOne(parsed, 'session-config');
@@ -653,7 +690,10 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
   }
 
   let coverage: CoverageSummary | undefined;
-  let allCases = [...loaded.cases];
+  let allCases = knownActiveIds.size > 0
+    ? loaded.cases.filter((tc) => !knownActiveIds.has(tc.id))
+    : [...loaded.cases];
+  const skippedKnownCount = loaded.cases.length - allCases.length;
 
   if (parsed.booleans.has('crawl')) {
     const seeds = parsed.flags.get('seed') ?? [];
@@ -731,6 +771,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     targetUrl,
     safety: { scope, hardAllowlist },
     concurrency: parseNumberFlag(parsed, 'concurrency', 4),
+    workers: parseNumberFlag(parsed, 'workers'),
     rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
     timeoutMs,
     dryRun,
@@ -783,7 +824,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     const cliRounds = parseNumberFlag(parsed, 'brain-rounds');
 
     try {
-      const resolvedBrain = resolveBrainConfig({
+      const mergedBrainInput: Partial<BrainConfigInput> = {
         ...fileCfg,
         ...(cliProvider ? { provider: undefined, preset: cliProvider } : {}),
         ...(cliModel ? { model: cliModel } : {}),
@@ -792,13 +833,17 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
         ...(cliBudget !== undefined ? { budget: cliBudget } : {}),
         ...(cliRounds !== undefined ? { rounds: cliRounds } : {}),
         ...(parsed.booleans.has('brain-allow-destructive') ? { allowDestructive: true } : {}),
-      });
+      };
+      const resolvedRouter = resolveBrainRouter(mergedBrainInput);
+      const resolvedBrain = resolvedRouter.experts[0] ?? resolveBrainConfig(mergedBrainInput);
 
       const brainOutcome = await runBrainAnalysis(report, {
         config: resolvedBrain,
+        router: resolvedRouter,
+        memoryContext,
         targetUrl,
         safety: { scope, hardAllowlist },
-        concurrency: Math.min(4, parseNumberFlag(parsed, 'concurrency', 4) ?? 4),
+        concurrency: Math.min(4, parseNumberFlag(parsed, 'workers') ?? parseNumberFlag(parsed, 'concurrency', 4) ?? 4),
         rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
         timeoutMs,
         dryRun,
@@ -843,6 +888,74 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
         records: [],
         dropped: [],
       };
+    }
+  }
+
+  if (memoryEnabled && !dryRun) {
+    try {
+      const recorded = recordRunToMemory(report, {
+        storePath: memoryStorePath,
+        skippedKnownCount,
+      });
+      report.memorySummary = recorded.summary;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`Memory warning: ${message}\n`);
+    }
+  }
+
+  const memoryExportPath = getOne(parsed, 'memory-export');
+  if (memoryExportPath) {
+    writeFileEnsuringDir(memoryExportPath, exportMemoryJson({ storePath: memoryStorePath }) + '\n');
+  }
+
+  if (parsed.booleans.has('promote-confirmed')) {
+    const candidates: PromotionCandidate[] = [];
+    for (const rec of report.brainSummary?.records ?? []) {
+      if (rec.failureKind === 'miss' || rec.failureKind === 'false-positive') {
+        candidates.push({
+          id: rec.id,
+          name: `[Brain] ${rec.rationale.slice(0, 80)}`,
+          category: rec.category,
+          expectedVerdict: rec.expectedVerdict,
+          method: rec.request.method,
+          rawPath: rec.request.rawPath,
+          headers: rec.request.headers,
+          body: rec.request.body,
+          notes: `Promoted confirmed brain finding: ${rec.rationale}`,
+          source: 'brain',
+          sourceRef: rec.expertName ? `${rec.expertName}/${rec.id}` : rec.id,
+        });
+      }
+    }
+    for (const fu of report.followUps ?? []) {
+      if (!fu.confirmed) continue;
+      const parent = report.results.find((r) => r.id === fu.parentCaseId);
+      if (!parent) continue;
+      candidates.push({
+        id: `${fu.parentCaseId}-${fu.id}`,
+        name: `[FollowUp] ${fu.ruleLabel}`,
+        category: parent.category,
+        expectedVerdict: parent.expectedVerdict,
+        method: parent.request.method,
+        rawPath: parent.request.rawPath,
+        headers: parent.request.headers,
+        body: parent.request.body,
+        notes: `Promoted confirmed follow-up (${fu.kind}): ${fu.summary}`,
+        source: 'followup',
+        sourceRef: fu.id,
+      });
+    }
+    if (candidates.length > 0) {
+      const promo = promoteCases(candidates, {
+        extensionPath: corpusExtPath,
+        shippedCorpusPath: corpusPath,
+      });
+      if (!quiet) {
+        process.stdout.write(
+          `Promoted ${promo.promoted.length} confirmed case(s) to ${promo.filePath} (${promo.skippedDuplicates} duplicate(s) skipped).\n`,
+        );
+      }
     }
   }
 
@@ -966,6 +1079,8 @@ async function cmdRecon(parsed: ParsedArgs): Promise<number> {
     timeoutMs,
     rateLimitRps: rps,
     serviceChecks: !parsed.booleans.has('no-recon-checks'),
+    tlsCheck: parsed.booleans.has('recon-tls'),
+    dnsCheck: parsed.booleans.has('recon-dns'),
     safety: { scope, hardAllowlist },
     authorization: resolvedAuth.authorization,
     onEvent: emitEvent,

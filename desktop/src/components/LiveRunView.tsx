@@ -3,12 +3,20 @@ import { ArrowRight, Play, Square } from 'lucide-react';
 import type { StreamedCaseItem } from '../../electron/types';
 import { computeRunningStats, formatPct } from '../lib/helpers';
 
+interface WorkerStatusEntry {
+  workerId: number;
+  state: 'busy' | 'idle';
+  completed: number;
+  currentRoute?: string;
+}
+
 interface LiveRunViewProps {
   running: boolean;
   completed: number;
   total: number;
   statusMessage: string;
   items: StreamedCaseItem[];
+  workerStatuses?: WorkerStatusEntry[];
   onStartDemoRun: () => void;
   onStopRun: () => void;
   onViewResults: () => void;
@@ -21,6 +29,7 @@ export function LiveRunView({
   total,
   statusMessage,
   items,
+  workerStatuses = [],
   onStartDemoRun,
   onStopRun,
   onViewResults,
@@ -104,6 +113,39 @@ export function LiveRunView({
           />
         </div>
       </section>
+
+      {workerStatuses.length > 0 && (
+        <section className="rounded-lg border border-[#242424] bg-[#121212] px-5 py-3.5" aria-label="Worker pool status">
+          <div className="mb-2 flex items-center justify-between text-[12px]">
+            <span className="font-medium text-neutral-300">Worker Pool</span>
+            <span className="font-mono text-[11px] tabular-nums text-neutral-500">
+              {workerStatuses.filter((w) => w.state === 'busy').length}/{workerStatuses.length} active
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            {workerStatuses.map((w) => (
+              <div
+                key={w.workerId}
+                className="rounded border border-[#242424] bg-[#0a0a0a] px-2.5 py-1.5 font-mono text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-neutral-200">W{w.workerId}</span>
+                  <span
+                    className={
+                      w.state === 'busy' ? 'text-emerald-400' : 'text-neutral-500'
+                    }
+                  >
+                    {w.state}
+                  </span>
+                </div>
+                <div className="mt-0.5 truncate tabular-nums text-neutral-500" title={w.currentRoute ?? ''}>
+                  {w.completed} done{w.currentRoute ? ` · ${w.currentRoute}` : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Live Metrics Strip */}
       <section className="grid grid-cols-2 gap-4 xl:grid-cols-4" aria-label="Running metrics">

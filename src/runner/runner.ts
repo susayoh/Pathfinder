@@ -133,6 +133,8 @@ export interface RunnerOptions {
   targetUrl: string;
   safety?: TargetSafetyOptions;
   concurrency?: number;
+  /** Alias/override for parallel worker pool size (defaults to `concurrency`, capped 1..64). */
+  workers?: number;
   rateLimitRps?: number;
   timeoutMs?: number;
   dryRun?: boolean;
@@ -196,6 +198,7 @@ export interface RunExecutionOutput {
   finishedAt: string;
   durationMs: number;
   results: ExecutedCaseResult[];
+  workerCount?: number;
   session?: SessionManagerStats;
   followUps?: FollowUpResult[];
   followUpSummary?: ReportFollowUpSummary;
@@ -254,7 +257,8 @@ export async function runTestCases(
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
   const dryRun = options.dryRun ?? false;
-  const concurrency = Math.max(1, Math.min(32, options.concurrency ?? 4));
+  const requestedWorkers = options.workers ?? options.concurrency ?? 4;
+  const concurrency = Math.max(1, Math.min(64, Math.floor(requestedWorkers)));
   const rateLimitRps = options.rateLimitRps ?? 25;
   const timeoutMs = options.timeoutMs ?? 5000;
   const retryEnabled = options.retryWithTransforms === true;
@@ -267,6 +271,7 @@ export async function runTestCases(
     ? (options.errorSignatures ?? loadErrorSignatures())
     : undefined;
 
+  const workerCountPlanned = Math.min(concurrency, Math.max(1, cases.length));
   const emit = options.onEvent;
   emit?.({
     type: 'run:start',
@@ -274,6 +279,7 @@ export async function runTestCases(
     target: target.url.origin,
     dryRun,
     totalPlanned: cases.length,
+    workerCount: workerCountPlanned,
   });
 
   if (dryRun) {
@@ -577,13 +583,34 @@ export async function runTestCases(
     };
   }
 
-  async function worker(): Promise<void> {
+  async function worker(workerId: number): Promise<void> {
+    let workerCompleted = 0;
     while (true) {
       const idx = nextIndex;
       nextIndex += 1;
-      if (idx >= cases.length) return;
+      if (idx >= cases.length) {
+        emit?.({
+          type: 'worker:status',
+          ts: nowEventTs(),
+          workerId,
+          state: 'idle',
+          completed: workerCompleted,
+        });
+        return;
+      }
 
       const tc = cases[idx]!;
+      const caseRoute = normalizeRouteFromPath(tc.request.rawPath);
+      emit?.({
+        type: 'worker:status',
+        ts: nowEventTs(),
+        workerId,
+        state: 'busy',
+        completed: workerCompleted,
+        currentCaseId: tc.id,
+        currentRoute: caseRoute,
+      });
+
       await limiter.acquire();
 
       const extraHeaders: RawHeader[] = [];
@@ -599,7 +626,6 @@ export async function runTestCases(
       ];
       const observedGen = session?.getGeneration() ?? 0;
 
-      const caseRoute = normalizeRouteFromPath(tc.request.rawPath);
       emit?.({
         type: 'case:start',
         ts: nowEventTs(),
@@ -611,6 +637,7 @@ export async function runTestCases(
         variationLabel: tc.variationLabel,
         expectedVerdict: tc.baseCase.expectedVerdict,
         route: caseRoute,
+        workerId,
         request: {
           method: tc.request.method,
           rawPath: tc.request.rawPath,
@@ -755,6 +782,7 @@ export async function runTestCases(
 
       results[idx] = item;
       completed += 1;
+      workerCompleted += 1;
       emit?.({
         type: 'case:result',
         ts: nowEventTs(),
@@ -774,6 +802,7 @@ export async function runTestCases(
         statusCode: item.statusCode,
         latencyMs: item.latencyMs,
         route: caseRoute,
+        workerId,
         request: item.request,
         bodyPreview: item.bodyPreview,
       });
@@ -799,8 +828,8 @@ export async function runTestCases(
     }
   }
 
-  const workerCount = Math.min(concurrency, Math.max(1, cases.length));
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const workerCount = workerCountPlanned;
+  await Promise.all(Array.from({ length: workerCount }, (_, idx) => worker(idx + 1)));
 
   const followUpEnabled = options.followUp === true;
   let followUps: FollowUpResult[] | undefined;
@@ -991,6 +1020,7 @@ export async function runTestCases(
     finishedAt: new Date(finishedAtMs).toISOString(),
     durationMs: finishedAtMs - startedAtMs,
     results,
+    workerCount,
     session: options.sessionManager?.getStats(),
     followUps,
     followUpSummary,

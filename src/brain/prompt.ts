@@ -143,7 +143,23 @@ export interface BrainRunSummary {
     param: string;
   }>;
   recon?: BrainSummaryRecon;
+  memoryContext?: BrainSummaryMemoryContext;
   priorRoundResults?: BrainPriorRoundEntry[];
+}
+
+export interface BrainSummaryMemoryContext {
+  previousRuns: number;
+  lastRunAt: string;
+  knownActiveFindings: string[];
+  resolvedFindings: string[];
+  changedRoutes: string[];
+  priorBrainOutcomes: Array<{
+    path: string;
+    category: string;
+    outcome: string;
+    passed: boolean;
+    expertName?: string;
+  }>;
 }
 
 function stripQuery(rawPath: string): string {
@@ -163,6 +179,7 @@ export function buildBrainSummary(
     maxRoutes?: number;
     maxGaps?: number;
     priorRoundResults?: readonly BrainPriorRoundEntry[];
+    memoryContext?: BrainSummaryMemoryContext;
   } = {},
 ): BrainRunSummary {
   const secrets = options.extraSecrets ?? [];
@@ -273,13 +290,14 @@ export function buildBrainSummary(
     findings,
     coverageGaps,
     ...(recon ? { recon } : {}),
+    ...(options.memoryContext ? { memoryContext: options.memoryContext } : {}),
     priorRoundResults: priorRoundResults && priorRoundResults.length > 0 ? priorRoundResults : undefined,
   };
 }
 
 export function buildBrainUserPrompt(
   summary: BrainRunSummary,
-  options: { remainingBudget: number; round: number; maxRounds: number },
+  options: { remainingBudget: number; round: number; maxRounds: number; taskNote?: string },
 ): string {
   const maxSuggest = Math.max(1, Math.min(options.remainingBudget, 10));
   const roundNote =
@@ -289,6 +307,7 @@ export function buildBrainUserPrompt(
 
   return [
     roundNote,
+    ...(options.taskNote ? [options.taskNote] : []),
     `Remaining proposal budget: ${options.remainingBudget}. Propose up to ${maxSuggest} high-signal, non-destructive verification checks.`,
     'Return strict JSON only: { "proposals": [ ... ] }.',
     '',

@@ -9,8 +9,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, Check, ChevronDown, ChevronRight, Copy } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, Copy, PlusCircle } from 'lucide-react';
 import type { ExecutedCaseResult, RunHistoryEntry, SeverityLevel } from '../../electron/types';
+import { promoteFindingToCorpus } from '../lib/client';
 import {
   formatDelta,
   formatDurationMs,
@@ -22,6 +23,7 @@ import {
 interface ResultsViewProps {
   entry: RunHistoryEntry | null;
   onOpenBrainTab?: () => void;
+  onCorpusPromoted?: () => void;
 }
 
 const SEV_COLOR: Record<SeverityLevel, string> = {
@@ -38,9 +40,10 @@ function barColor(rate: number): string {
   return '#EF4444';
 }
 
-export function ResultsView({ entry, onOpenBrainTab }: ResultsViewProps) {
+export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: ResultsViewProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [promotedIds, setPromotedIds] = useState<Record<string, string>>({});
   const [severityFilter, setSeverityFilter] = useState<'all' | SeverityLevel>('all');
   const [detailTab, setDetailTab] = useState<'findings' | 'coverage' | 'recon' | 'brain'>('findings');
 
@@ -73,6 +76,32 @@ export function ResultsView({ entry, onOpenBrainTab }: ResultsViewProps) {
       setTimeout(() => setCopiedId((prev) => (prev === finding.id ? null : prev)), 1500);
     } catch {
       // Ignore clipboard failures in restricted environments
+    }
+  }
+
+  async function handlePromoteFinding(finding: ExecutedCaseResult) {
+    setPromotedIds((prev) => ({ ...prev, [finding.id]: 'saving' }));
+    try {
+      const res = await promoteFindingToCorpus({
+        id: finding.baseCaseId || finding.id,
+        name: finding.name,
+        category: finding.category,
+        expectedVerdict: finding.expectedVerdict,
+        method: finding.request.method,
+        rawPath: finding.request.rawPath,
+        headers: finding.request.headers,
+        body: finding.request.body,
+        notes: finding.notes || finding.reason,
+        source: 'finding',
+        sourceRef: finding.id,
+      });
+      setPromotedIds((prev) => ({
+        ...prev,
+        [finding.id]: res.promotedCount > 0 ? 'promoted' : 'duplicate',
+      }));
+      onCorpusPromoted?.();
+    } catch {
+      setPromotedIds((prev) => ({ ...prev, [finding.id]: 'error' }));
     }
   }
 
@@ -375,25 +404,44 @@ export function ResultsView({ entry, onOpenBrainTab }: ResultsViewProps) {
                             </div>
 
                             <div className="space-y-2">
-                              <div className="flex items-center justify-between">
+                              <div className="flex items-center justify-between gap-2">
                                 <span className="text-[12px] font-semibold text-neutral-200">Reproduction Request</span>
-                                <button
-                                  type="button"
-                                  onClick={() => void copyRequest(finding)}
-                                  className="inline-flex items-center gap-1 rounded border border-[#2a2a2a] bg-[#121212] px-2.5 py-1 text-[11px] text-neutral-300 hover:border-neutral-500"
-                                >
-                                  {copiedId === finding.id ? (
-                                    <>
-                                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-                                      Copied
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="h-3 w-3" aria-hidden="true" />
-                                      Copy HTTP
-                                    </>
-                                  )}
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={promotedIds[finding.id] === 'saving'}
+                                    onClick={() => void handlePromoteFinding(finding)}
+                                    className="inline-flex items-center gap-1 rounded border border-[#2a2a2a] bg-[#121212] px-2.5 py-1 text-[11px] text-neutral-300 hover:border-neutral-500 disabled:opacity-60"
+                                  >
+                                    <PlusCircle className="h-3 w-3" aria-hidden="true" />
+                                    {promotedIds[finding.id] === 'saving'
+                                      ? 'Promoting...'
+                                      : promotedIds[finding.id] === 'promoted'
+                                        ? 'Promoted'
+                                        : promotedIds[finding.id] === 'duplicate'
+                                          ? 'Already in Corpus'
+                                          : promotedIds[finding.id] === 'error'
+                                            ? 'Retry Promote'
+                                            : 'Promote to Corpus'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void copyRequest(finding)}
+                                    className="inline-flex items-center gap-1 rounded border border-[#2a2a2a] bg-[#121212] px-2.5 py-1 text-[11px] text-neutral-300 hover:border-neutral-500"
+                                  >
+                                    {copiedId === finding.id ? (
+                                      <>
+                                        <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                        Copied
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3 w-3" aria-hidden="true" />
+                                        Copy HTTP
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
                               </div>
                               <pre className="whitespace-pre-wrap break-all rounded border border-[#242424] bg-[#060606] p-3 font-mono text-[11px] leading-relaxed text-neutral-200">
                                 {formatHttpRequest(finding, report.target)}

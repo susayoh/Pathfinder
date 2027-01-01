@@ -1,6 +1,7 @@
 import type { BrainReportSummary } from '../brain/engine.js';
 import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
+import type { MemoryStoreSummary } from '../memory/store.js';
 import type { ReconReport } from '../recon/engine.js';
 import type { ExecutedCaseResult, RunExecutionOutput } from '../runner/runner.js';
 import type { TargetAuthorizationRecord } from '../runner/target-modes.js';
@@ -21,9 +22,9 @@ import type {
   VariationMetrics,
 } from './types.js';
 
-export const REPORT_SCHEMA_VERSION = '1.1.0';
+export const REPORT_SCHEMA_VERSION = '1.2.0';
 export const REPORT_SCHEMA_VERSION_NOTE =
-  'SemVer 1.1.0: additive optional fields (severity, severityCounts, coverageMatrix, followUps, followUpSummary, schemaVersionNote) remain backward-compatible with 1.0.0 baseline JSON reports.';
+  'SemVer 1.2.0: additive optional fields (brain experts/routing attribution, memorySummary, workerCount, recon tls/dns) remain backward-compatible with 1.0.0 and 1.1.0 baseline JSON reports.';
 
 function roundPct(num: number, den: number): number | null {
   if (den === 0) return null;
@@ -57,6 +58,7 @@ export function buildReport(
     severityRules?: SeverityRulesConfig;
     brainSummary?: BrainReportSummary;
     recon?: ReconReport;
+    memorySummary?: MemoryStoreSummary;
     authorization?: TargetAuthorizationRecord;
   } = {},
 ): PathfinderReport {
@@ -297,6 +299,8 @@ export function buildReport(
     followUps: execution.followUps,
     brainSummary: options.brainSummary,
     recon: options.recon,
+    ...(options.memorySummary ? { memorySummary: options.memorySummary } : {}),
+    ...(execution.workerCount !== undefined ? { workerCount: execution.workerCount } : {}),
     misses,
     falsePositives,
     unexpectedStatuses,

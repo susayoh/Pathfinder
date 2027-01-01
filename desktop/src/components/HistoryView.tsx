@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { GitCompareArrows, Trash2 } from 'lucide-react';
-import type { RegressionDiff, RunHistoryEntry } from '../../electron/types';
+import { Clock, Download, GitCompareArrows, Trash2 } from 'lucide-react';
+import type { RegressionDiff, RunHistoryEntry, TargetMemoryTimeline } from '../../electron/types';
+import { deleteMemoryTimeline, loadMemoryTimelines } from '../lib/client';
 import { formatDateTime, formatDelta, formatPct } from '../lib/helpers';
 
 interface HistoryViewProps {
@@ -28,6 +29,11 @@ export function HistoryView({
 
   const [baselineId, setBaselineId] = useState<string>(defaultBaseline?.id ?? '');
   const [diff, setDiff] = useState<RegressionDiff | null>(current?.report.diff ?? null);
+  const [timelines, setTimelines] = useState<TargetMemoryTimeline[]>([]);
+
+  useEffect(() => {
+    void loadMemoryTimelines().then(setTimelines);
+  }, [history.length]);
 
   useEffect(() => {
     setBaselineId(defaultBaseline?.id ?? '');
@@ -45,6 +51,15 @@ export function HistoryView({
     }
     void onComputeDiff(current, base).then(setDiff);
   }, [current, baselineId, history, onComputeDiff]);
+
+  async function handleClearTimeline(targetKey: string) {
+    try {
+      const next = await deleteMemoryTimeline(targetKey);
+      setTimelines(next);
+    } catch {
+      // Ignore error
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -279,6 +294,87 @@ export function HistoryView({
           </section>
         </div>
       )}
+
+      {/* Persistent Target Memory Timeline */}
+      <section className="rounded-lg border border-[#242424] bg-[#121212] p-5" aria-label="Target memory timeline">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#242424] pb-4">
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-neutral-300" aria-hidden="true" />
+            <div>
+              <h2 className="text-[15px] font-semibold text-neutral-100">Target Memory Timeline</h2>
+              <p className="text-[12px] text-neutral-500">
+                Local-only cross-run state (recon history, recurring/resolved findings, and brain proposal outcomes)
+              </p>
+            </div>
+          </div>
+          <a
+            href="/api/memory/export"
+            download="pathfinder-memory.json"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#2e2e2e] bg-[#0a0a0a] px-3 py-1.5 text-[12px] text-neutral-300 hover:border-neutral-400 hover:text-neutral-100"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Export Memory JSON
+          </a>
+        </div>
+
+        {timelines.length === 0 ? (
+          <div className="py-8 text-center text-[13px] text-neutral-500">
+            No persistent target memory recorded yet. Run a Mock-WAF self-test or live scan to begin building history.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-4">
+            {timelines.map((tl) => {
+              const findings = Object.values(tl.knownFindings);
+              const activeCount = findings.filter((f) => f.status === 'active').length;
+              const resolvedCount = findings.filter((f) => f.status === 'resolved').length;
+              return (
+                <div key={tl.targetKey} className="rounded-md border border-[#242424] bg-[#0a0a0a] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="font-mono text-[13px] font-semibold text-neutral-100">
+                        {tl.targetKey}
+                      </div>
+                      <div className="mt-1 font-mono text-[11px] tabular-nums text-neutral-500">
+                        {tl.runCount} run{tl.runCount === 1 ? '' : 's'} · first {formatDateTime(tl.firstSeenAt)} · last {formatDateTime(tl.lastRunAt)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+                      <span className="text-red-400">{activeCount} active</span>
+                      <span className="text-emerald-400">{resolvedCount} resolved</span>
+                      <span className="text-neutral-400">{tl.brainProposals.length} brain checks</span>
+                      <button
+                        type="button"
+                        aria-label={`Clear memory for ${tl.targetKey}`}
+                        onClick={() => void handleClearTimeline(tl.targetKey)}
+                        className="rounded p-1 text-neutral-500 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {tl.runs.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {tl.runs.slice(0, 6).map((r) => (
+                        <div
+                          key={r.id}
+                          className="rounded border border-[#242424] bg-[#121212] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
+                        >
+                          <span className="text-neutral-400">{formatDateTime(r.timestamp)}</span>
+                          <span className="mx-1.5 text-neutral-600">·</span>
+                          <span className="text-emerald-400">{formatPct(r.blockRate)}</span>
+                          <span className="mx-1.5 text-neutral-600">·</span>
+                          <span className="text-red-400">{r.findingsCount} findings</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

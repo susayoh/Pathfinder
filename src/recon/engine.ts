@@ -3,6 +3,11 @@ import { nowEventTs, type PathfinderEventSink } from '../runner/events.js';
 import type { TargetSafetyOptions } from '../runner/safety.js';
 import type { TargetAuthorizationRecord } from '../runner/target-modes.js';
 import {
+  analyzeDnsRecords,
+  dnsAdvisoriesToExposureFindings,
+  type DnsReconReport,
+} from './dns.js';
+import {
   DEFAULT_HTTP_ADMIN_PATHS,
   runExposureChecks,
   type ReconExposureFinding,
@@ -10,6 +15,12 @@ import {
 import { fingerprintPort, type ServiceFingerprint } from './fingerprint.js';
 import { parsePortSpec, scanPorts, type PortScanResult } from './ports.js';
 import { enforceReconTargetSafety } from './scope.js';
+import {
+  analyzeTlsEndpoint,
+  tlsIssuesToExposureFindings,
+  type TlsEndpointAnalysis,
+  type TlsReconSummary,
+} from './tls.js';
 
 export interface ReconOptions {
   target: string;
@@ -20,6 +31,10 @@ export interface ReconOptions {
   timeoutMs?: number;
   /** Run read-only service exposure checks on open services. Default: `true`. */
   serviceChecks?: boolean;
+  /** Opt-in read-only TLS/certificate analysis on TLS-capable ports. Default: `false`. */
+  tlsCheck?: boolean;
+  /** Opt-in read-only DNS record & hygiene checks (A/AAAA/MX/NS/TXT/DMARC). Default: `false`. */
+  dnsCheck?: boolean;
   /** Custom admin paths for HTTP panel discovery. */
   httpAdminPaths?: readonly string[];
   safety?: TargetSafetyOptions;
@@ -47,6 +62,8 @@ export interface ReconReport {
   services: ServiceFingerprint[];
   httpUrls: string[];
   exposures: ReconExposureFinding[];
+  tls?: TlsReconSummary;
+  dns?: DnsReconReport;
   /** Offensive checks intentionally excluded from automated recon. */
   excludedChecks: string[];
   summary: {
@@ -155,6 +172,37 @@ export async function runRecon(options: ReconOptions): Promise<ReconReport> {
       })
     : [];
 
+  let tlsSummary: TlsReconSummary | undefined;
+  if (options.tlsCheck) {
+    const tlsPorts = new Set<number>(
+      services.filter((s) => s.tls || s.service === 'https' || s.port === 443 || s.port === 8443).map((s) => s.port),
+    );
+    const tlsResults: TlsEndpointAnalysis[] = [];
+    for (const port of tlsPorts) {
+      const analysis = await analyzeTlsEndpoint(verified.host, port, {
+        timeoutMs: Math.max(timeoutMs, 2000),
+      });
+      if (analysis) tlsResults.push(analysis);
+    }
+    if (tlsResults.length > 0) {
+      const tlsFindings = tlsIssuesToExposureFindings(tlsResults);
+      exposures.push(...tlsFindings);
+      tlsSummary = {
+        results: tlsResults,
+        issuesCount: tlsFindings.length,
+      };
+    } else {
+      tlsSummary = { results: [], issuesCount: 0 };
+    }
+  }
+
+  let dnsReport: DnsReconReport | undefined;
+  if (options.dnsCheck) {
+    dnsReport = await analyzeDnsRecords(verified.host);
+    const dnsFindings = dnsAdvisoriesToExposureFindings(dnsReport);
+    exposures.push(...dnsFindings);
+  }
+
   exposures.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
 
   for (const ex of exposures) {
@@ -204,6 +252,8 @@ export async function runRecon(options: ReconOptions): Promise<ReconReport> {
     services,
     httpUrls,
     exposures,
+    ...(tlsSummary ? { tls: tlsSummary } : {}),
+    ...(dnsReport ? { dns: dnsReport } : {}),
     excludedChecks: ['default-credentials', 'smb-share-enumeration'],
     summary: {
       openCount: openPorts.length,
@@ -314,6 +364,36 @@ export function renderReconReportSection(report: ReconReport): string[] {
     lines.push('');
   } else {
     lines.push('_No read-only service exposures flagged._');
+    lines.push('');
+  }
+
+  if (report.tls && report.tls.results.length > 0) {
+    lines.push('### TLS / Certificate Analysis');
+    lines.push('');
+    lines.push('| Port | Protocol | Cipher | Expiry (days) | Self-Signed | Issues |');
+    lines.push('| ---: | --- | --- | ---: | --- | ---: |');
+    for (const t of report.tls.results) {
+      lines.push(
+        `| ${t.port} | \`${escapeCell(t.protocol ?? 'unknown')}\` | \`${escapeCell(t.cipherName ?? 'unknown')}\` | ${t.certificate?.daysUntilExpiry ?? '—'} | ${t.certificate?.selfSigned ? 'yes' : 'no'} | ${t.issues.length} |`,
+      );
+    }
+    lines.push('');
+  }
+
+  if (report.dns) {
+    lines.push('### DNS Record Checks');
+    lines.push('');
+    if (report.dns.skippedReason) {
+      lines.push(`_${escapeCell(report.dns.skippedReason)}_`);
+    } else if (report.dns.records.length > 0) {
+      lines.push('| Type | Name | Value |');
+      lines.push('| --- | --- | --- |');
+      for (const rec of report.dns.records.slice(0, 30)) {
+        lines.push(`| \`${rec.type}\` | \`${escapeCell(rec.name)}\` | ${escapeCell(rec.value)} |`);
+      }
+    } else {
+      lines.push('_No DNS records resolved._');
+    }
     lines.push('');
   }
 

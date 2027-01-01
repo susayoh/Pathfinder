@@ -8,6 +8,8 @@ import type {
   RegressionDiff,
   RunConfig,
   RunHistoryEntry,
+  TargetMemoryTimeline,
+  TestCategory,
 } from '../../electron/types';
 import {
   buildDemoStreamItems,
@@ -342,4 +344,62 @@ export async function testBrainConnection(
     };
   }
 }
+
+export async function loadMemoryTimelines(): Promise<TargetMemoryTimeline[]> {
+  try {
+    const res = await fetch('/api/memory', { signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      const data = (await res.json()) as { timelines?: TargetMemoryTimeline[] };
+      return Array.isArray(data.timelines) ? data.timelines : [];
+    }
+  } catch {
+    // Non-fatal in offline preview
+  }
+  return [];
+}
+
+export async function deleteMemoryTimeline(targetKey: string): Promise<TargetMemoryTimeline[]> {
+  const res = await fetch(`/api/memory/${encodeURIComponent(targetKey)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(`Failed to clear target memory (HTTP ${res.status})`);
+  const data = (await res.json()) as { timelines?: TargetMemoryTimeline[] };
+  return Array.isArray(data.timelines) ? data.timelines : [];
+}
+
+export async function promoteFindingToCorpus(candidate: {
+  id?: string;
+  name: string;
+  category: TestCategory;
+  expectedVerdict: 'blocked' | 'allowed';
+  method: string;
+  rawPath: string;
+  headers?: Array<{ name: string; value: string }>;
+  body?: string;
+  notes?: string;
+  source: 'brain' | 'followup' | 'finding';
+  sourceRef?: string;
+}): Promise<{ promotedCount: number; skippedDuplicates: number; totalPromotedInStore: number }> {
+  const res = await fetch('/api/corpus/promote', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ candidate }),
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    let msg = `Promotion failed (HTTP ${res.status})`;
+    try {
+      msg = (JSON.parse(errText) as { error?: string }).error || msg;
+    } catch {
+      if (errText) msg = errText;
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as {
+    promotedCount: number;
+    skippedDuplicates: number;
+    totalPromotedInStore: number;
+  };
+}
+
 

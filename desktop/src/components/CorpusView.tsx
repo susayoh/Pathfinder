@@ -18,13 +18,16 @@ interface CorpusViewProps {
 
 export function CorpusView({ corpus }: CorpusViewProps) {
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'shipped' | 'promoted'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const filtered = useMemo(
-    () => filterCorpusCases(corpus.cases, categoryFilter, searchQuery),
-    [corpus.cases, categoryFilter, searchQuery],
-  );
+  const filtered = useMemo(() => {
+    const base = filterCorpusCases(corpus.cases, categoryFilter, searchQuery);
+    if (sourceFilter === 'all') return base;
+    if (sourceFilter === 'promoted') return base.filter((c) => c.tags.includes('promoted'));
+    return base.filter((c) => !c.tags.includes('promoted'));
+  }, [corpus.cases, categoryFilter, searchQuery, sourceFilter]);
 
   const categoryRows = useMemo(
     () =>
@@ -54,6 +57,7 @@ export function CorpusView({ corpus }: CorpusViewProps) {
             </h1>
             <span className="font-mono text-[12px] text-neutral-500">
               {corpus.totalCases} cases · {corpus.totalAttacks} attack · {corpus.totalClean} clean
+              {(corpus.promotedCount ?? 0) > 0 ? ` · ${corpus.promotedCount} promoted` : ''}
               {corpus.isDemo ? ' · sample preview' : ''}
             </span>
           </div>
@@ -158,16 +162,32 @@ export function CorpusView({ corpus }: CorpusViewProps) {
             </span>
           </div>
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search corpus cases"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search ID, name, path, tag, notes..."
-              className="w-[260px] rounded-md border border-[#2a2a2a] bg-[#0a0a0a] py-1.5 pl-8 pr-3 text-[12px] text-neutral-100 placeholder:text-neutral-600 focus:border-neutral-400 focus:outline-none"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-md border border-[#2a2a2a] bg-[#0a0a0a] p-0.5 font-mono text-[11px]">
+              {(['all', 'shipped', 'promoted'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setSourceFilter(mode)}
+                  className={`rounded px-2 py-1 capitalize ${
+                    sourceFilter === mode ? 'bg-[#222222] text-neutral-100' : 'text-neutral-500 hover:text-neutral-300'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search corpus cases"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search ID, name, path, tag, notes..."
+                className="w-[240px] rounded-md border border-[#2a2a2a] bg-[#0a0a0a] py-1.5 pl-8 pr-3 text-[12px] text-neutral-100 placeholder:text-neutral-600 focus:border-neutral-400 focus:outline-none"
+              />
+            </div>
           </div>
         </div>
 
@@ -202,6 +222,12 @@ export function CorpusView({ corpus }: CorpusViewProps) {
                           <span className={tc.expectedVerdict === 'allowed' ? 'text-emerald-400' : 'text-red-400'}>
                             expect {tc.expectedVerdict}
                           </span>
+                          {tc.tags.includes('promoted') && (
+                            <>
+                              <span className="text-neutral-600">·</span>
+                              <span className="text-sky-400">promoted</span>
+                            </>
+                          )}
                           {tc.variationTarget?.location && (
                             <>
                               <span className="text-neutral-600">·</span>

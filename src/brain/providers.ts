@@ -167,6 +167,35 @@ export const BrainConfigSchema = z
     allowDestructive: z.boolean().default(false),
     maxMalformedRetries: z.number().int().min(0).max(5).default(DEFAULT_BRAIN_MAX_RETRIES),
     extraHeaders: z.record(z.string(), z.string()).optional(),
+    experts: z
+      .array(
+        z
+          .object({
+            name: z.string().min(1).max(64).regex(/^[a-zA-Z0-9._-]+$/),
+            role: z.enum(['fast', 'strong', 'cloud', 'general']).default('general'),
+            provider: z.enum(BRAIN_PROVIDERS).optional(),
+            preset: z.string().min(1).optional(),
+            baseUrl: z.string().min(1).optional(),
+            model: z.string().min(1).optional(),
+            apiKeyEnv: EnvVarNameSchema.optional(),
+            budget: z.number().int().min(0).max(200).optional(),
+            rounds: z.number().int().min(1).max(10).optional(),
+            timeoutMs: z.number().int().min(1000).max(300_000).optional(),
+            temperature: z.number().min(0).max(1).optional(),
+            maxTokens: z.number().int().min(256).max(8192).optional(),
+            extraHeaders: z.record(z.string(), z.string()).optional(),
+          })
+          .strict(),
+      )
+      .optional(),
+    routing: z
+      .object({
+        routineProposals: z.string().min(1).optional(),
+        deepAnalysis: z.string().min(1).optional(),
+        criticalSecondOpinion: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

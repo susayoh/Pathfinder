@@ -62,7 +62,7 @@ export function Sidebar({
             Pathfinder
           </div>
           <div className="truncate font-mono text-[11px] text-neutral-500">
-            {isElectron ? 'desktop app' : 'web preview'} · v1.1.0
+            {isElectron ? 'desktop app' : 'web preview'} · v1.2.0
           </div>
         </div>
       </div>

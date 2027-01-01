@@ -152,8 +152,8 @@ describe('severity derivation, sorting, and CI gate threshold', () => {
       ]),
     );
 
-    expect(report.schemaVersion).toBe('1.1.0');
-    expect(report.schemaVersionNote).toContain('1.1.0');
+    expect(report.schemaVersion).toBe('1.2.0');
+    expect(report.schemaVersionNote).toContain('1.2.0');
     expect(report.misses.map((m) => m.id)).toEqual(['sqli-1::identity', 'xss-1::identity', 'probe-1::identity']);
     expect(report.summary.severityCounts).toEqual({ critical: 1, high: 1, medium: 2, low: 0 });
 

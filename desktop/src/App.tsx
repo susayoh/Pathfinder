@@ -46,6 +46,9 @@ export function App() {
   const [runTotal, setRunTotal] = useState(0);
   const [streamItems, setStreamItems] = useState<StreamedCaseItem[]>([]);
   const [graphEvents, setGraphEvents] = useState<PathfinderEvent[]>([]);
+  const [workerStatuses, setWorkerStatuses] = useState<
+    Record<number, { workerId: number; state: 'busy' | 'idle'; completed: number; currentRoute?: string }>
+  >({});
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -106,6 +109,18 @@ export function App() {
       setStreamItems((prev) => [...prev, event.item!]);
     } else if (event.type === 'graph' && event.graphEvent) {
       setGraphEvents((prev) => [...prev, event.graphEvent!]);
+      if (event.graphEvent.type === 'worker:status') {
+        const ev = event.graphEvent;
+        setWorkerStatuses((prev) => ({
+          ...prev,
+          [ev.workerId]: {
+            workerId: ev.workerId,
+            state: ev.state,
+            completed: ev.completed,
+            currentRoute: ev.currentRoute,
+          },
+        }));
+      }
     } else if (event.type === 'complete') {
       setRunStatusMessage(`Completed ${event.total ?? 0} cases`);
       if (typeof event.total === 'number') {
@@ -120,6 +135,7 @@ export function App() {
     setRunError(null);
     setStreamItems([]);
     setGraphEvents([]);
+    setWorkerStatuses({});
     setRunCompleted(0);
     setRunTotal(cfg.mode === 'demo' ? 20 : corpus.totalCases);
     setRunStatusMessage('Launching Pathfinder run...');
@@ -213,6 +229,7 @@ export function App() {
               total={runTotal}
               statusMessage={runStatusMessage}
               items={streamItems}
+              workerStatuses={Object.values(workerStatuses).sort((a, b) => a.workerId - b.workerId)}
               onStartDemoRun={() => void handleStartRun()}
               onStopRun={() => void handleStopRun()}
               onViewResults={() => setView('results')}
@@ -230,7 +247,13 @@ export function App() {
           )}
 
           {view === 'results' && (
-            <ResultsView entry={selectedEntry} onOpenBrainTab={() => setView('brain')} />
+            <ResultsView
+              entry={selectedEntry}
+              onOpenBrainTab={() => setView('brain')}
+              onCorpusPromoted={() => {
+                void loadCorpus().then(setCorpus);
+              }}
+            />
           )}
 
           {view === 'brain' && (

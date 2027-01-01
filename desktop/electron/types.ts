@@ -76,6 +76,7 @@ export interface CorpusPayload {
   exactDuplicateCount: number;
   normalizedDuplicateCount: number;
   cases: CorpusCase[];
+  promotedCount?: number;
   isDemo?: boolean;
 }
 
@@ -296,6 +297,43 @@ export interface PathfinderReport {
   results: ExecutedCaseResult[];
 }
 
+export type BrainExpertRole = 'fast' | 'strong' | 'cloud' | 'general';
+export type BrainTaskType = 'routine-proposals' | 'deep-analysis' | 'critical-second-opinion';
+
+export interface BrainExpertConfig {
+  name: string;
+  role: BrainExpertRole;
+  preset: string;
+  model: string;
+  baseUrl?: string;
+  budget: number;
+}
+
+export interface BrainRoutingConfig {
+  routineProposals?: string;
+  deepAnalysis?: string;
+  criticalSecondOpinion?: string;
+}
+
+export interface BrainExpertSummary {
+  name: string;
+  role: BrainExpertRole;
+  provider: string;
+  preset?: string;
+  model: string;
+  endpoint: string;
+  budgetAllocated: number;
+  budgetUsed: number;
+  calls: number;
+  proposalsGenerated: number;
+  proposalsApproved: number;
+  proposalsExecuted: number;
+  proposalsDropped: number;
+  findingsProduced: number;
+  errors: number;
+  skippedReason?: string;
+}
+
 export interface BrainProposalRecord {
   id: string;
   round: number;
@@ -311,6 +349,9 @@ export interface BrainProposalRecord {
   failureKind: string | null;
   severityLevel?: SeverityLevel;
   modelGenerated: true;
+  expertName?: string;
+  expertRole?: BrainExpertRole;
+  taskType?: BrainTaskType;
   errorSignatures?: string[];
   reflectionContexts?: string[];
   timingSlower?: boolean;
@@ -324,6 +365,8 @@ export interface BrainDroppedRecord {
   rationale: string;
   reasonCode: string;
   reason: string;
+  expertName?: string;
+  taskType?: BrainTaskType;
 }
 
 export interface BrainReportSummary {
@@ -346,6 +389,8 @@ export interface BrainReportSummary {
   error?: string;
   records: BrainProposalRecord[];
   dropped: BrainDroppedRecord[];
+  experts?: BrainExpertSummary[];
+  routing?: BrainRoutingConfig;
 }
 
 export type BrainConnectionStatus = 'ok' | 'model-missing' | 'auth-error' | 'unreachable' | 'error';
@@ -467,6 +512,9 @@ export interface RunConfig {
   reconEnabled: boolean;
   reconPorts: ReconPortPreset;
   reconServiceChecks: boolean;
+  reconTls?: boolean;
+  reconDns?: boolean;
+  workers?: number;
   brainEnabled: boolean;
   brainProvider: string;
   brainModel: string;
@@ -474,6 +522,61 @@ export interface RunConfig {
   brainBudget: number;
   brainRounds: number;
   brainAllowDestructive: boolean;
+  brainExperts?: BrainExpertConfig[];
+  brainRouting?: BrainRoutingConfig;
+}
+
+export interface TargetMemoryTimeline {
+  targetKey: string;
+  target: string;
+  firstSeenAt: string;
+  lastRunAt: string;
+  runCount: number;
+  runs: Array<{
+    id: string;
+    timestamp: string;
+    dryRun: boolean;
+    totalCases: number;
+    attacksBlocked: number;
+    attacksMissed: number;
+    falsePositives: number;
+    blockRate: number | null;
+    findingsCount: number;
+    reconOpenPorts?: number;
+    reconExposures?: number;
+  }>;
+  knownFindings: Record<
+    string,
+    {
+      fingerprint: string;
+      category: string;
+      failureKind: string;
+      method: string;
+      path: string;
+      severity?: string;
+      seenCount: number;
+      status: 'active' | 'resolved';
+      firstSeenAt: string;
+      lastSeenAt: string;
+    }
+  >;
+  reconHistory: Array<{
+    timestamp: string;
+    host: string;
+    openPorts: number[];
+    exposures: string[];
+    tlsSummary?: string;
+    dnsSummary?: string;
+  }>;
+  brainProposals: Array<{
+    id: string;
+    timestamp: string;
+    category: string;
+    path: string;
+    outcome: string;
+    passed: boolean;
+    expertName?: string;
+  }>;
 }
 
 export interface StreamedCaseItem {
@@ -669,6 +772,15 @@ export type PathfinderEvent =
       closedCount: number;
       filteredCount: number;
       exposuresCount: number;
+    }
+  | {
+      type: 'worker:status';
+      ts: string;
+      workerId: number;
+      state: 'busy' | 'idle';
+      completed: number;
+      currentCaseId?: string;
+      currentRoute?: string;
     }
   | {
       type: 'run:complete';

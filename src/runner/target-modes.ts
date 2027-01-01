@@ -50,6 +50,12 @@ export function parseTargetMode(raw: string | undefined): TargetMode {
   return normalized;
 }
 
+export function resolveStateDir(cwd: string = process.cwd()): string {
+  const override = process.env.PATHFINDER_STATE_DIR?.trim();
+  if (override) return path.resolve(override);
+  return path.resolve(cwd, '.pathfinder');
+}
+
 export function defaultScopeStateDir(cwd: string = process.cwd()): string {
   const override = process.env.PATHFINDER_STATE_DIR?.trim();
   if (override) return path.resolve(override);

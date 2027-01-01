@@ -21,3 +21,26 @@ temperature: 0.1
 maxTokens: 2048
 allowDestructive: false
 maxMalformedRetries: 2
+
+# Optional multi-model mixture-of-experts routing:
+# experts:
+#   - name: "fast-local"
+#     role: "fast"
+#     preset: "ollama"
+#     model: "qwen2.5:7b"
+#     budget: 15
+#   - name: "strong-local"
+#     role: "strong"
+#     preset: "ollama"
+#     model: "qwen2.5:32b"
+#     budget: 10
+#   - name: "cloud-review"
+#     role: "cloud"
+#     preset: "openrouter"
+#     model: "meta-llama/llama-3.3-70b-instruct:free"
+#     apiKeyEnv: "OPENROUTER_API_KEY"
+#     budget: 5
+# routing:
+#   routineProposals: "fast-local"
+#   deepAnalysis: "strong-local"
+#   criticalSecondOpinion: "cloud-review"
