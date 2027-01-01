@@ -82,5 +82,8 @@
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
     "vitest": "^3.0.7"
+  },
+  "optionalDependencies": {
+    "@rollup/rollup-win32-x64-msvc": "4.71.1"
   }
 }

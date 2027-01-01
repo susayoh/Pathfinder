@@ -49,18 +49,46 @@
       "package.json"
     ],
     "extraResources": [
-      { "from": "../dist", "to": "pathfinder/dist" },
-      { "from": "../corpus", "to": "pathfinder/corpus" },
-      { "from": "../data", "to": "pathfinder/data" },
-      { "from": "../package.json", "to": "pathfinder/package.json" },
-      { "from": "../node_modules/yaml", "to": "pathfinder/node_modules/yaml" },
-      { "from": "../node_modules/zod", "to": "pathfinder/node_modules/zod" }
+      {
+        "from": "../dist",
+        "to": "pathfinder/dist"
+      },
+      {
+        "from": "../corpus",
+        "to": "pathfinder/corpus"
+      },
+      {
+        "from": "../data",
+        "to": "pathfinder/data"
+      },
+      {
+        "from": "../package.json",
+        "to": "pathfinder/package.json"
+      },
+      {
+        "from": "../node_modules/yaml",
+        "to": "pathfinder/node_modules/yaml"
+      },
+      {
+        "from": "../node_modules/zod",
+        "to": "pathfinder/node_modules/zod"
+      }
     ],
     "win": {
       "icon": "build/icon.ico",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -73,7 +101,12 @@
     },
     "linux": {
       "icon": "build/icon.png",
-      "target": ["dir"]
+      "target": [
+        "dir"
+      ]
     }
+  },
+  "optionalDependencies": {
+    "@rollup/rollup-win32-x64-msvc": "4.71.1"
   }
 }
