@@ -8,6 +8,7 @@ import {
   formatCorpusCaseRequest,
   formatHttpRequest,
   isLoopbackTarget,
+  parseTargetInput,
   sortFindingsBySeverity,
 } from './helpers';
 
@@ -19,6 +20,15 @@ test('isLoopbackTarget classifies localhost vs external targets accurately', () 
   assert.equal(isLoopbackTarget('https://staging.example.com').valid, true);
   assert.equal(isLoopbackTarget('ftp://127.0.0.1').valid, false);
   assert.equal(isLoopbackTarget('not-a-url').valid, false);
+});
+
+test('parseTargetInput accepts exact hosts/IPs and URLs while rejecting wildcards and credentials', () => {
+  assert.deepEqual(parseTargetInput('10.10.10.10'), { valid: true, isLoopback: false, host: '10.10.10.10' });
+  assert.deepEqual(parseTargetInput('http://127.0.0.1:8080'), { valid: true, isLoopback: true, host: '127.0.0.1' });
+  assert.deepEqual(parseTargetInput('staging.example.com:8443'), { valid: true, isLoopback: false, host: 'staging.example.com' });
+  assert.equal(parseTargetInput('*.example.com').valid, false);
+  assert.equal(parseTargetInput('http://user:pass@10.10.10.10').valid, false);
+  assert.equal(parseTargetInput('').valid, false);
 });
 
 test('computeRunningStats calculates running block rate excluding clean cases', () => {

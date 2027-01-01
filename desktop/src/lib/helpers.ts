@@ -28,6 +28,48 @@ export function isLoopbackTarget(rawUrl: string): { valid: boolean; isLoopback: 
   }
 }
 
+export function parseTargetInput(raw: string): { valid: boolean; isLoopback: boolean; host: string; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: false, isLoopback: false, host: '', error: 'Enter a target host, IP, or URL.' };
+  if (trimmed.includes('*')) {
+    return { valid: false, isLoopback: false, host: '', error: 'Wildcards are forbidden. Use an exact host or IP.' };
+  }
+  if (trimmed.includes('://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return { valid: false, isLoopback: false, host: '', error: 'Only http:// and https:// URLs are permitted.' };
+      }
+      if (parsed.username || parsed.password) {
+        return { valid: false, isLoopback: false, host: '', error: 'Embedded credentials are forbidden.' };
+      }
+      const norm = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      return { valid: true, isLoopback: LOOPBACK_HOSTS.has(norm), host: norm };
+    } catch {
+      return { valid: false, isLoopback: false, host: '', error: 'Invalid target URL.' };
+    }
+  }
+  if (trimmed.includes('/') || trimmed.includes(' ') || trimmed.includes('@') || trimmed.includes('?') || trimmed.includes('#')) {
+    return { valid: false, isLoopback: false, host: '', error: 'Use a bare hostname/IP or full http(s):// URL.' };
+  }
+  let host = trimmed.toLowerCase();
+  if (host.startsWith('[') && host.includes(']')) {
+    const end = host.indexOf(']');
+    host = host.slice(1, end);
+  } else {
+    const colons = (host.match(/:/g) ?? []).length;
+    if (colons === 1) {
+      const [h, p] = host.split(':');
+      if (!h || !p || !/^\d{1,5}$/.test(p) || Number(p) < 1 || Number(p) > 65535) {
+        return { valid: false, isLoopback: false, host: '', error: 'Invalid host:port value.' };
+      }
+      host = h;
+    }
+  }
+  if (!host) return { valid: false, isLoopback: false, host: '', error: 'Invalid host.' };
+  return { valid: true, isLoopback: LOOPBACK_HOSTS.has(host), host };
+}
+
 export interface RunningStats {
   completed: number;
   attacksTotal: number;

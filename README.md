@@ -238,9 +238,28 @@ Verify provider/model reachability and credentials before a full run with `--bra
 node dist/cli.js --brain-test --brain-provider ollama --brain-model qwen2.5:7b
 ```
 
-### Non-Localhost Authorized Targets
+### Target Modes & Non-Localhost Authorized Targets
 
-Any non-loopback target is refused unless **both** flags match:
+Pathfinder supports three target modes so you don't have to hand-write scope files for authorized lab or staging runs while keeping the same strict safety rails underneath:
+
+1. **`local` (default)** — Loopback targets (`localhost`, `127.0.0.1`, `::1`). No scope file needed.
+2. **`lab` (Lab / CTF)** — Enter an exact host, IP, or URL and confirm `"I confirm this is an authorized lab/CTF target"`. Pathfinder auto-generates a gitignored exact-host scope file with a **7-day expiry** in `.pathfinder/scopes/` (or OS user data in the packaged desktop app) and passes `--allow-host` automatically.
+3. **`owned` (Owned / Staging)** — Same flow with a **90-day expiry** and optional ticket/change reference (`--ticket QA-WAF-104`).
+
+```bash
+# Lab / CTF (interactive confirmation prompt)
+node dist/cli.js run --mode lab --target 10.10.10.10
+
+# Scripted / non-interactive Lab / CTF or Recon
+node dist/cli.js recon 10.10.10.10 --mode lab --confirm-authorized
+
+# Owned / Staging with ticket reference
+node dist/cli.js run --mode owned --target https://staging.example.invalid --ticket QA-WAF-104 --confirm-authorized
+```
+
+Every confirmation (mode, exact target, timestamp, expiry, scope source, and ticket) is logged in the JSON (`report.authorization`) and Markdown reports. Auto-generated scope files are stored under `.pathfinder/scopes/` (gitignored). Wildcards (`*`), embedded credentials, expired scopes, and unconfirmed non-localhost runs all fail closed with exit code `2`.
+
+The **manual scope file** flow continues to work unchanged:
 
 ```bash
 cp scope.example.yaml scope.local.yaml
@@ -253,7 +272,7 @@ node dist/cli.js run \
   --rps 10 --concurrency 2
 ```
 
-Wildcards (`*`) are rejected in both scope files and `--allow-host`. Expired scope files fail closed.
+In the desktop app, `PATHFINDER_STATE_DIR` directs auto-generated scope files to Electron's OS user-data directory (`scopes/`).
 
 ---
 
@@ -321,7 +340,7 @@ npm run test:coverage  # Coverage report
 
 Pathfinder includes an optional standalone Electron + React true-black monochrome desktop front-end under `desktop/`:
 
-- **Run Setup** — Target URL (localhost default), non-localhost scope-file warning & `--allow-host` guard, category checkboxes with live case counts, pipeline toggles (`variations`, `retry-with-transforms`, `analysis`, `follow-up`, `crawl`, `use-xff`), compact Brain Mode on/off toggle linking to the Brain tab, RPS/concurrency/budget controls, and `--session-config` file picker.
+- **Run Setup** — Target mode selector (`Local`, `Lab / CTF` with 7-day auto-scope and authorization checkbox, `Owned / Staging` with 90-day auto-scope, ticket field, and authorization checkbox), collapsible manual `--scope`/`--allow-host` flow, category checkboxes with live case counts, pipeline toggles (`variations`, `retry-with-transforms`, `analysis`, `follow-up`, `crawl`, `use-xff`), compact Brain Mode on/off toggle linking to the Brain tab, RPS/concurrency/budget controls, and `--session-config` file picker.
 - **Live Run** — Progress bar, running block rate, and streaming color-coded per-case verdicts (`PASS` / `MISS` / `FALSE POS`).
 - **Exploration Graph** — Interactive React Flow node graph visualizing target root, discovered routes, test cases, findings, follow-up checks, and transform/brain proposals linked by typed edges (`discovered-from`, `tested-on`, `follow-up-of`, `proposed-by-brain`). Features live in-flight pulsing animations, settled status colors (including strikethrough dead ends for 404/skipped/cross-origin/budget-exhausted), hierarchical layout with route clustering for large corpora, category/status filters, search, a click-to-inspect detail drawer, saved-report replay mode with play/pause/step/speed controls and scrubber, and built-in demo data.
 - **Results** — Executive summary KPIs, per-category block-rate bar chart, severity-sorted findings with copyable HTTP reproduction requests and linked follow-up checks, per-route coverage matrix, and Brain summary link.
@@ -355,6 +374,13 @@ npm run dist:win
 ```
 
 Packaged builds bundle the Pathfinder core engine (`dist/`, `corpus/`, `data/`, and runtime dependencies `yaml` and `zod`) under `resources/pathfinder/` via `extraResources`, and spawn the CLI using `ELECTRON_RUN_AS_NODE=1` so no separate Node.js installation is required at runtime.
+
+### Downloading Prebuilt Windows Builds
+
+The **Build Windows Desktop** GitHub Actions workflow (`.github/workflows/release-win.yml`) runs on `windows-latest` whenever changes are pushed to `main` under `desktop/**`, `src/**`, `corpus/**`, or `data/**`, on version tags (`v*`), or via manual dispatch:
+
+- **Latest builds (from `main`):** Open the repository's **Actions** tab → select the latest green **Build Windows Desktop** run → download the `pathfinder-windows-desktop` artifact zip containing `Pathfinder-Portable-<version>.exe` and `Pathfinder-Setup-<version>.exe` (retained for 30 days).
+- **Tagged releases (`v*`):** Open the repository's **Releases** page → select the desired `v*` tag → download `Pathfinder-Portable-<version>.exe` (no install required) or `Pathfinder-Setup-<version>.exe` (NSIS installer).
 
 ---
 

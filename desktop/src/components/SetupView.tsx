@@ -1,13 +1,15 @@
-import { AlertTriangle, ArrowRight, Brain, FolderOpen, Play, Radar } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowRight, Brain, ChevronDown, ChevronRight, FolderOpen, Play, Radar, ShieldCheck } from 'lucide-react';
 import {
   ALL_CATEGORIES,
   type CorpusPayload,
   type RunConfig,
   type RunMode,
+  type TargetMode,
   type TestCategory,
 } from '../../electron/types';
 import { findBrainPreset } from '../lib/brain-presets';
-import { isLoopbackTarget } from '../lib/helpers';
+import { parseTargetInput } from '../lib/helpers';
 
 interface SetupViewProps {
   config: RunConfig;
@@ -23,6 +25,16 @@ interface SetupViewProps {
   error: string | null;
 }
 
+const TARGET_MODE_OPTIONS: Array<{
+  id: TargetMode;
+  label: string;
+  detail: string;
+}> = [
+  { id: 'local', label: 'Local', detail: 'localhost · no scope file' },
+  { id: 'lab', label: 'Lab / CTF', detail: 'exact host · 7-day auto-scope' },
+  { id: 'owned', label: 'Owned / Staging', detail: 'exact host · 90-day + ticket' },
+];
+
 export function SetupView({
   config,
   corpus,
@@ -36,15 +48,50 @@ export function SetupView({
   running,
   error,
 }: SetupViewProps) {
-  const urlCheck = isLoopbackTarget(config.targetUrl);
-  const showNonLocalhostWarning =
-    (config.mode === 'live' || config.mode === 'dry-run') && urlCheck.valid && !urlCheck.isLoopback;
+  const [showManualScope, setShowManualScope] = useState(Boolean(config.scopeFilePath.trim()));
+
+  const targetMode: TargetMode = config.targetMode || 'local';
+  const targetCheck = parseTargetInput(config.targetUrl);
+  const enforcesTargetAuth = config.mode === 'live' || config.mode === 'dry-run';
+  const hasManualScope = Boolean(config.scopeFilePath.trim());
+  const localNeedsModeSwitch =
+    enforcesTargetAuth && targetMode === 'local' && targetCheck.valid && !targetCheck.isLoopback && !hasManualScope;
+  const authModeNeedsConfirm =
+    enforcesTargetAuth &&
+    (targetMode === 'lab' || targetMode === 'owned') &&
+    !hasManualScope &&
+    (!targetCheck.valid || !config.authorizationConfirmed);
+  const startBlocked =
+    running ||
+    config.categories.length === 0 ||
+    localNeedsModeSwitch ||
+    authModeNeedsConfirm ||
+    (enforcesTargetAuth && !targetCheck.valid);
 
   const selectedCaseCount = config.categories.reduce(
     (sum, cat) => sum + (corpus.byCategory[cat] ?? 0),
     0,
   );
   const brainPreset = findBrainPreset(config.brainProvider);
+
+  function selectTargetMode(nextMode: TargetMode) {
+    if (nextMode === targetMode) return;
+    onConfigChange({
+      ...config,
+      targetMode: nextMode,
+      authorizationConfirmed: false,
+    });
+  }
+
+  function updateTargetUrl(nextUrl: string) {
+    onConfigChange({
+      ...config,
+      targetUrl: nextUrl,
+      // Require fresh explicit confirmation whenever target host/URL changes in lab/owned mode
+      authorizationConfirmed:
+        targetMode === 'lab' || targetMode === 'owned' ? false : config.authorizationConfirmed,
+    });
+  }
 
   function toggleCategory(cat: TestCategory) {
     const exists = config.categories.includes(cat);
@@ -60,14 +107,14 @@ export function SetupView({
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight text-neutral-100">Run Setup</h1>
           <p className="mt-1 text-[13px] text-neutral-400">
-            Configure target URL, corpus categories, evasion retries, analysis, sessions, and safety limits.
+            Configure target mode, corpus categories, evasion retries, analysis, sessions, and safety limits.
           </p>
         </div>
 
         <button
           type="button"
           onClick={onStartRun}
-          disabled={running || config.categories.length === 0 || (showNonLocalhostWarning && !config.scopeFilePath.trim())}
+          disabled={startBlocked}
           className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md bg-neutral-100 px-4 py-2 text-[13px] font-semibold text-[#0a0a0a] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -81,10 +128,36 @@ export function SetupView({
         </div>
       )}
 
-      {/* Target & Safety */}
-      <section className="rounded-lg border border-[#242424] bg-[#121212] p-5">
+      {/* Target Mode & Safety */}
+      <section className="space-y-4 rounded-lg border border-[#242424] bg-[#121212] p-5">
+        <div className="space-y-2">
+          <span className="text-[12px] font-medium text-neutral-300">Target Mode</span>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Target mode">
+            {TARGET_MODE_OPTIONS.map((opt) => {
+              const active = targetMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => selectTargetMode(opt.id)}
+                  className={`rounded-md border px-3.5 py-2.5 text-left transition-colors ${
+                    active
+                      ? 'border-neutral-300 bg-[#1c1c1c] text-neutral-100'
+                      : 'border-[#262626] bg-[#0a0a0a] text-neutral-400 hover:border-[#383838] hover:text-neutral-200'
+                  }`}
+                >
+                  <div className="text-[13px] font-semibold">{opt.label}</div>
+                  <div className="mt-0.5 font-mono text-[11px] text-neutral-500">{opt.detail}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-          <label className="block space-y-1.5 md:col-span-4">
+          <label className="block space-y-1.5 md:col-span-3">
             <span className="text-[12px] font-medium text-neutral-300">Run Mode</span>
             <select
               value={config.mode}
@@ -98,16 +171,37 @@ export function SetupView({
             </select>
           </label>
 
-          <label className="block space-y-1.5 md:col-span-5">
-            <span className="text-[12px] font-medium text-neutral-300">Target URL</span>
+          <label className={`block space-y-1.5 ${targetMode === 'owned' ? 'md:col-span-4' : 'md:col-span-6'}`}>
+            <span className="text-[12px] font-medium text-neutral-300">
+              {targetMode === 'local' ? 'Target URL' : 'Target Host / IP or URL'}
+            </span>
             <input
               type="text"
               value={config.targetUrl}
-              onChange={(e) => onConfigChange({ ...config, targetUrl: e.target.value })}
-              placeholder="http://127.0.0.1:8080"
+              onChange={(e) => updateTargetUrl(e.target.value)}
+              placeholder={
+                targetMode === 'lab'
+                  ? '10.10.10.10 or http://10.10.10.10:8080'
+                  : targetMode === 'owned'
+                    ? 'https://staging.example.com'
+                    : 'http://127.0.0.1:8080'
+              }
               className="w-full rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-3 py-2 font-mono text-[13px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
             />
           </label>
+
+          {targetMode === 'owned' && (
+            <label className="block space-y-1.5 md:col-span-2">
+              <span className="text-[12px] font-medium text-neutral-300">Ticket / Ref</span>
+              <input
+                type="text"
+                value={config.authorizationTicket}
+                onChange={(e) => onConfigChange({ ...config, authorizationTicket: e.target.value })}
+                placeholder="QA-WAF-104"
+                className="w-full rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-3 py-2 font-mono text-[13px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
+              />
+            </label>
+          )}
 
           <label className="block space-y-1.5 md:col-span-3">
             <span className="text-[12px] font-medium text-neutral-300">Fail Severity</span>
@@ -127,27 +221,103 @@ export function SetupView({
           </label>
         </div>
 
-        {/* Non-localhost scope warning */}
-        {showNonLocalhostWarning && (
-          <div
-            role="alert"
-            className="mt-4 space-y-3 rounded-md border border-amber-500/40 bg-amber-500/[0.07] p-4"
-          >
-            <div className="flex items-start gap-2.5 text-[13px] text-amber-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-              <div>
-                <div className="font-semibold">
-                  Non-localhost target detected ({urlCheck.host})
-                </div>
-                <div className="mt-0.5 text-[12px] text-amber-200/80">
-                  Pathfinder refuses non-loopback targets unless both an unexpired ownership scope file and matching allowlist host are provided.
-                </div>
-              </div>
+        {/* Local mode prompt when user enters a non-loopback host */}
+        {localNeedsModeSwitch && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/35 bg-amber-500/[0.06] px-4 py-3 text-[12px] text-amber-200">
+            <span>
+              <strong className="font-semibold">{targetCheck.host}</strong> is not localhost. Switch target mode to auto-generate a scoped authorization, or load a manual scope file below.
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => selectTargetMode('lab')}
+                className="rounded-md border border-amber-500/40 bg-[#0a0a0a] px-2.5 py-1 text-[12px] font-medium text-amber-200 hover:bg-amber-500/10"
+              >
+                Use Lab / CTF
+              </button>
+              <button
+                type="button"
+                onClick={() => selectTargetMode('owned')}
+                className="rounded-md border border-amber-500/40 bg-[#0a0a0a] px-2.5 py-1 text-[12px] font-medium text-amber-200 hover:bg-amber-500/10"
+              >
+                Use Owned / Staging
+              </button>
             </div>
+          </div>
+        )}
 
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {/* Lab / Owned explicit authorization confirmation */}
+        {(targetMode === 'lab' || targetMode === 'owned') && !hasManualScope && (
+          <div className="space-y-2.5 rounded-md border border-[#2c2c2c] bg-[#0e0e0e] px-4 py-3.5">
+            {!targetCheck.valid && (
+              <div className="text-[12px] text-red-400">{targetCheck.error}</div>
+            )}
+            <label className="flex cursor-pointer items-start gap-2.5 text-[13px] text-neutral-100">
+              <input
+                type="checkbox"
+                checked={config.authorizationConfirmed}
+                onChange={(e) =>
+                  onConfigChange({ ...config, authorizationConfirmed: e.target.checked })
+                }
+                disabled={!targetCheck.valid}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-neutral-100 disabled:opacity-40"
+              />
+              <span>
+                {targetMode === 'lab'
+                  ? 'I confirm this is an authorized lab/CTF target'
+                  : 'I confirm this is authorized owned/staging infrastructure'}
+                {targetCheck.valid && (
+                  <span className="ml-1.5 font-mono text-[12px] text-neutral-400">
+                    ({targetCheck.host})
+                  </span>
+                )}
+              </span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2 pl-6 text-[11px] text-neutral-500">
+              <ShieldCheck
+                className={`h-3.5 w-3.5 shrink-0 ${config.authorizationConfirmed && targetCheck.valid ? 'text-emerald-400' : 'text-neutral-600'}`}
+                aria-hidden="true"
+              />
+              {config.authorizationConfirmed && targetCheck.valid ? (
+                <span className="text-emerald-400">
+                  Auto-scope ready for <span className="font-mono">{targetCheck.host}</span> ·{' '}
+                  {targetMode === 'lab' ? '7-day expiry' : '90-day expiry'}
+                  {targetMode === 'owned' && config.authorizationTicket.trim()
+                    ? ` · ticket ${config.authorizationTicket.trim()}`
+                    : ''}
+                  {' · exact host allowlist applied automatically'}
+                </span>
+              ) : (
+                <span>
+                  Pathfinder will auto-generate a gitignored exact-host scope file ({targetMode === 'lab' ? '7-day' : '90-day'} expiry) and pass <span className="font-mono">--allow-host</span> automatically once confirmed.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible manual scope file flow */}
+        <div className="border-t border-[#1e1e1e] pt-3">
+          <button
+            type="button"
+            onClick={() => setShowManualScope((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 text-[12px] text-neutral-500 hover:text-neutral-300"
+          >
+            {showManualScope ? (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Manual scope file (advanced)
+            {hasManualScope && (
+              <span className="font-mono text-[11px] text-emerald-400">· active</span>
+            )}
+          </button>
+
+          {showManualScope && (
+            <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
               <div className="space-y-1">
-                <label htmlFor="scope-file-input" className="text-[11px] font-medium text-amber-200">
+                <label htmlFor="scope-file-input" className="text-[11px] font-medium text-neutral-400">
                   Scope File Path (--scope)
                 </label>
                 <div className="flex gap-2">
@@ -157,12 +327,12 @@ export function SetupView({
                     value={config.scopeFilePath}
                     onChange={(e) => onConfigChange({ ...config, scopeFilePath: e.target.value })}
                     placeholder="scope.local.yaml"
-                    className="flex-1 rounded-md border border-amber-500/35 bg-[#0a0a0a] px-3 py-1.5 font-mono text-[12px] text-neutral-100 focus:border-amber-400 focus:outline-none"
+                    className="flex-1 rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-3 py-1.5 font-mono text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={onPickScopeFile}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-[#0a0a0a] px-3 py-1.5 text-[12px] text-amber-200 hover:bg-amber-500/10"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-3 py-1.5 text-[12px] text-neutral-300 hover:border-neutral-500"
                   >
                     <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                     Browse
@@ -171,20 +341,20 @@ export function SetupView({
               </div>
 
               <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-amber-200">
+                <span className="text-[11px] font-medium text-neutral-400">
                   Allowed Host (--allow-host)
                 </span>
                 <input
                   type="text"
                   value={config.allowHost}
                   onChange={(e) => onConfigChange({ ...config, allowHost: e.target.value })}
-                  placeholder={urlCheck.host}
-                  className="w-full rounded-md border border-amber-500/35 bg-[#0a0a0a] px-3 py-1.5 font-mono text-[12px] text-neutral-100 focus:border-amber-400 focus:outline-none"
+                  placeholder={targetCheck.host || 'staging.example.invalid'}
+                  className="w-full rounded-md border border-[#2a2a2a] bg-[#0a0a0a] px-3 py-1.5 font-mono text-[12px] text-neutral-100 focus:border-neutral-400 focus:outline-none"
                 />
               </label>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
       {/* Split: Categories & Session (7 cols) | Pipeline, Brain & Budgets (5 cols) */}

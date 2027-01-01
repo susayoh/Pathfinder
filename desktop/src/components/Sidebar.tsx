@@ -110,7 +110,7 @@ export function Sidebar({
       </nav>
 
       <div className="border-t border-[#242424] px-5 py-4 text-[11px] leading-relaxed text-neutral-500">
-        Defensive WAF validation harness. Non-localhost targets require an unexpired scope file and matching host allowlist.
+        Defensive WAF validation harness. Non-localhost targets require Lab/CTF or Owned/Staging confirmation (or a manual scope file).
       </div>
     </aside>
   );

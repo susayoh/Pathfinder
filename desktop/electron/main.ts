@@ -44,6 +44,9 @@ const DEFAULT_SETTINGS: DesktopSettings = {
     rateLimitRps: 25,
     failOnSeverity: 'high',
     sessionConfigPath: '',
+    targetMode: 'local',
+    authorizationConfirmed: false,
+    authorizationTicket: '',
     scopeFilePath: '',
     allowHost: '',
     reconEnabled: false,
@@ -217,11 +220,21 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
     if (config.failOnSeverity !== 'none') {
       args.push('--fail-on-severity', config.failOnSeverity);
     }
+    const targetMode = config.targetMode || 'local';
+    args.push('--mode', targetMode);
     if (config.sessionConfigPath.trim()) {
       args.push('--session-config', config.sessionConfigPath.trim());
     }
     if (config.scopeFilePath.trim()) {
       args.push('--scope', config.scopeFilePath.trim());
+    } else if (targetMode === 'lab' || targetMode === 'owned') {
+      if (!config.authorizationConfirmed) {
+        throw new Error(`Authorization confirmation is required before running in "${targetMode}" mode.`);
+      }
+      args.push('--confirm-authorized');
+      if (config.authorizationTicket.trim()) {
+        args.push('--ticket', config.authorizationTicket.trim());
+      }
     }
     if (config.allowHost.trim()) {
       args.push('--allow-host', config.allowHost.trim());
@@ -270,7 +283,11 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(process.execPath, [cliPath, ...args], {
       cwd: repoDir,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        PATHFINDER_STATE_DIR: userDataPath('scopes'),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeChild = child;

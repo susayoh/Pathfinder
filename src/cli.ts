@@ -28,6 +28,11 @@ import {
 } from './report/index.js';
 import {
   enforceTargetSafety,
+  LAB_SCOPE_EXPIRY_DAYS,
+  normalizeHttpTargetUrl,
+  OWNED_SCOPE_EXPIRY_DAYS,
+  parseTargetMode,
+  resolveTargetMode,
   runTestCases,
   SafetyRefusalError,
   serializeEventLine,
@@ -55,6 +60,9 @@ const VALUE_FLAGS = new Set([
   'concurrency',
   'rps',
   'timeout-ms',
+  'mode',
+  'ticket',
+  'scope-days',
   'scope',
   'allow-host',
   'seed',
@@ -243,7 +251,11 @@ Core Options (run):
   --fail-on-duplicates            In validate mode, exit 1 if duplicate requests are detected
 
 Safety Options:
-  --scope <path>                  Ownership scope JSON/YAML file (required for non-localhost targets)
+  --mode <local|lab|owned>        Target mode (default: local). lab=${LAB_SCOPE_EXPIRY_DAYS}d auto-scope, owned=${OWNED_SCOPE_EXPIRY_DAYS}d auto-scope
+  --confirm-authorized            Confirm authorization non-interactively for lab/owned mode
+  --ticket <id>                   Optional ticket/change reference (recommended for owned mode)
+  --scope-days <n>                Override auto-scope expiry days (1-365)
+  --scope <path>                  Manual ownership scope JSON/YAML file (existing flow still supported)
   --allow-host <host>             Explicit hard host allowlist entry (repeatable, no wildcards)
 
 Coverage Mapping Options:
@@ -293,7 +305,7 @@ function parseCategories(raw: string[]): TestCategory[] | undefined {
 function printSummaryTable(report: PathfinderReport): void {
   const s = report.summary;
   process.stdout.write(
-    `\nTarget: ${report.target} (${report.authorizedBy})${report.dryRun ? ' [DRY-RUN]' : ''}\n` +
+    `\nTarget: ${report.target} (${report.authorizedBy}${report.authorization ? `, mode=${report.authorization.mode}` : ''})${report.dryRun ? ' [DRY-RUN]' : ''}\n` +
       `Requests: ${s.totalCases} | Attacks blocked: ${s.attacksBlocked}/${s.totalAttacks} (${s.blockRate === null ? 'N/A' : `${s.blockRate.toFixed(2)}%`}) | ` +
       `Missed: ${s.attacksMissed} | Clean allowed: ${s.cleanAllowed}/${s.totalClean} | False positives: ${s.falsePositives} | ` +
       `429: ${s.rateLimited} | Errors: ${s.errors}\n`,
@@ -430,9 +442,27 @@ async function cmdValidate(parsed: ParsedArgs): Promise<number> {
 }
 
 async function cmdCrawl(parsed: ParsedArgs): Promise<number> {
-  const targetUrl = getOne(parsed, 'target') ?? 'http://127.0.0.1:8080';
-  const scope = getOne(parsed, 'scope');
-  const hardAllowlist = getList(parsed, 'allow-host');
+  const rawTarget = getOne(parsed, 'target') ?? 'http://127.0.0.1:8080';
+  const targetUrl = normalizeHttpTargetUrl(rawTarget);
+  const mode = parseTargetMode(getOne(parsed, 'mode'));
+  const manualScope = getOne(parsed, 'scope');
+  const rawAllowlist = getList(parsed, 'allow-host');
+  const resolvedAuth = await resolveTargetMode({
+    mode,
+    rawTarget,
+    manualScope,
+    hardAllowlist: rawAllowlist,
+    confirmAuthorized: parsed.booleans.has('confirm-authorized'),
+    ticket: getOne(parsed, 'ticket'),
+    expiryDays: parseNumberFlag(parsed, 'scope-days'),
+  });
+  const scope = resolvedAuth.scope;
+  const hardAllowlist = resolvedAuth.hardAllowlist;
+  if (resolvedAuth.authorization.scopeSource === 'auto-generated') {
+    process.stderr.write(
+      `Authorized (${resolvedAuth.mode}): host=${resolvedAuth.authorization.host} confirmedAt=${resolvedAuth.authorization.confirmedAt} expiresAt=${resolvedAuth.authorization.expiresAt} scope=${resolvedAuth.scope}\n`,
+    );
+  }
   const seeds = parsed.flags.get('seed') ?? [];
   const maxPages = parseNumberFlag(parsed, 'max-pages', 25);
   const maxDepth = parseNumberFlag(parsed, 'max-depth', 2);
@@ -537,13 +567,33 @@ async function cmdSelfTest(parsed: ParsedArgs): Promise<number> {
 
 async function cmdRun(parsed: ParsedArgs): Promise<number> {
   const explicitTarget = getOne(parsed, 'target');
-  let targetUrl = explicitTarget ?? 'http://127.0.0.1:8080';
+  const rawTargetForAuth = explicitTarget ?? 'http://127.0.0.1:8080';
+  let targetUrl = explicitTarget ? normalizeHttpTargetUrl(explicitTarget) : 'http://127.0.0.1:8080';
   const corpusPath = getOne(parsed, 'corpus') ?? defaultCorpusDir();
   const categories = parseCategories(getList(parsed, 'categories'));
   const tags = getList(parsed, 'tags');
   const transforms = getList(parsed, 'transforms');
-  const scope = getOne(parsed, 'scope');
-  const hardAllowlist = getList(parsed, 'allow-host');
+  const mode = parseTargetMode(getOne(parsed, 'mode'));
+  const manualScope = getOne(parsed, 'scope');
+  const rawAllowlist = getList(parsed, 'allow-host');
+  const runReconEnabled = parsed.booleans.has('recon');
+  const resolvedAuth = await resolveTargetMode({
+    mode,
+    rawTarget: rawTargetForAuth,
+    manualScope,
+    hardAllowlist: rawAllowlist,
+    confirmAuthorized: parsed.booleans.has('confirm-authorized'),
+    ticket: getOne(parsed, 'ticket'),
+    expiryDays: parseNumberFlag(parsed, 'scope-days'),
+    allowAnyPort: runReconEnabled,
+  });
+  const scope = resolvedAuth.scope;
+  const hardAllowlist = resolvedAuth.hardAllowlist;
+  if (resolvedAuth.authorization.scopeSource === 'auto-generated') {
+    process.stderr.write(
+      `Authorized (${resolvedAuth.mode}): host=${resolvedAuth.authorization.host} confirmedAt=${resolvedAuth.authorization.confirmedAt} expiresAt=${resolvedAuth.authorization.expiresAt} scope=${resolvedAuth.scope}\n`,
+    );
+  }
   const dryRun = parsed.booleans.has('dry-run');
   const eventsMode = parsed.booleans.has('events');
   const quiet = parsed.booleans.has('quiet') || eventsMode;
@@ -555,7 +605,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     : undefined;
 
   let reconReport: ReconReport | undefined;
-  if (parsed.booleans.has('recon') && !dryRun) {
+  if (runReconEnabled && !dryRun) {
     const reconTarget = explicitTarget ?? '127.0.0.1';
     reconReport = await runRecon({
       target: reconTarget,
@@ -565,6 +615,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
       rateLimitRps: parseNumberFlag(parsed, 'rps', 0),
       serviceChecks: !parsed.booleans.has('no-recon-checks'),
       safety: { scope, hardAllowlist },
+      authorization: resolvedAuth.authorization,
       onEvent: emitEvent,
     });
     if (!explicitTarget && reconReport.httpUrls.length > 0) {
@@ -714,7 +765,12 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
         },
   });
 
-  const report = buildReport(execution, { coverage, severityRules, recon: reconReport });
+  const report = buildReport(execution, {
+    coverage,
+    severityRules,
+    recon: reconReport,
+    authorization: resolvedAuth.authorization,
+  });
 
   if (parsed.booleans.has('brain')) {
     const brainConfigPath = getOne(parsed, 'brain-config');
@@ -876,8 +932,26 @@ async function cmdRecon(parsed: ParsedArgs): Promise<number> {
   const concurrency = parseNumberFlag(parsed, 'recon-concurrency') ?? parseNumberFlag(parsed, 'concurrency', 50);
   const timeoutMs = parseNumberFlag(parsed, 'recon-timeout-ms') ?? parseNumberFlag(parsed, 'timeout-ms', 800);
   const rps = parseNumberFlag(parsed, 'rps', 0);
-  const scope = getOne(parsed, 'scope');
-  const hardAllowlist = getList(parsed, 'allow-host');
+  const mode = parseTargetMode(getOne(parsed, 'mode'));
+  const manualScope = getOne(parsed, 'scope');
+  const rawAllowlist = getList(parsed, 'allow-host');
+  const resolvedAuth = await resolveTargetMode({
+    mode,
+    rawTarget: target,
+    manualScope,
+    hardAllowlist: rawAllowlist,
+    confirmAuthorized: parsed.booleans.has('confirm-authorized'),
+    ticket: getOne(parsed, 'ticket'),
+    expiryDays: parseNumberFlag(parsed, 'scope-days'),
+    allowAnyPort: true,
+  });
+  const scope = resolvedAuth.scope;
+  const hardAllowlist = resolvedAuth.hardAllowlist;
+  if (resolvedAuth.authorization.scopeSource === 'auto-generated') {
+    process.stderr.write(
+      `Authorized (${resolvedAuth.mode}): host=${resolvedAuth.authorization.host} confirmedAt=${resolvedAuth.authorization.confirmedAt} expiresAt=${resolvedAuth.authorization.expiresAt} scope=${resolvedAuth.scope}\n`,
+    );
+  }
   const eventsMode = parsed.booleans.has('events');
   const emitEvent = eventsMode
     ? (ev: PathfinderEvent) => {
@@ -893,6 +967,7 @@ async function cmdRecon(parsed: ParsedArgs): Promise<number> {
     rateLimitRps: rps,
     serviceChecks: !parsed.booleans.has('no-recon-checks'),
     safety: { scope, hardAllowlist },
+    authorization: resolvedAuth.authorization,
     onEvent: emitEvent,
   });
 

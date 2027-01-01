@@ -3,6 +3,7 @@ import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
 import type { ReconReport } from '../recon/engine.js';
 import type { ExecutedCaseResult, RunExecutionOutput } from '../runner/runner.js';
+import type { TargetAuthorizationRecord } from '../runner/target-modes.js';
 import { buildCoverageMatrix } from './coverage-matrix.js';
 import {
   compareSeverityDesc,
@@ -56,6 +57,7 @@ export function buildReport(
     severityRules?: SeverityRulesConfig;
     brainSummary?: BrainReportSummary;
     recon?: ReconReport;
+    authorization?: TargetAuthorizationRecord;
   } = {},
 ): PathfinderReport {
   const results = execution.results.map((r) => {
@@ -261,6 +263,7 @@ export function buildReport(
     generatedAt: options.generatedAt ?? execution.finishedAt,
     target: execution.target.url.origin,
     authorizedBy: execution.target.authorizedBy,
+    ...(options.authorization ? { authorization: options.authorization } : {}),
     dryRun: execution.dryRun,
     durationMs: execution.durationMs,
     summary: {

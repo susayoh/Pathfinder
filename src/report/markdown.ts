@@ -142,6 +142,20 @@ export function renderMarkdownReport(report: PathfinderReport): string {
   lines.push('# Pathfinder WAF Validation Report');
   lines.push('');
   lines.push(`- **Target:** \`${report.target}\` (authorized by: \`${report.authorizedBy}\`)`);
+  if (report.authorization) {
+    const auth = report.authorization;
+    const parts = [
+      `mode=\`${auth.mode}\``,
+      `confirmed=\`${auth.confirmedAt}\``,
+      ...(auth.scopeSource ? [`scope=\`${auth.scopeSource}\``] : []),
+      ...(auth.ticket ? [`ticket=\`${escapeCell(auth.ticket)}\``] : []),
+      ...(auth.expiresAt ? [`expires=\`${auth.expiresAt}\``] : []),
+    ];
+    lines.push(`- **Authorization:** ${parts.join(' · ')}`);
+    if (auth.confirmationText) {
+      lines.push(`- **Confirmation:** "${escapeCell(auth.confirmationText)}"`);
+    }
+  }
   lines.push(`- **Generated:** \`${report.generatedAt}\``);
   lines.push(`- **Report Schema:** \`${report.schemaVersion}\` — ${escapeCell(report.schemaVersionNote)}`);
   lines.push(`- **Mode:** ${report.dryRun ? 'Dry-run (no requests sent)' : 'Live execution'}`);

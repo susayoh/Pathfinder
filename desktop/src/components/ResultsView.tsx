@@ -97,6 +97,16 @@ export function ResultsView({ entry, onOpenBrainTab }: ResultsViewProps) {
           <p className="mt-1 text-[13px] text-neutral-400">
             Executive summary, per-category block rates, severity-sorted findings with reproduction requests and follow-ups, and coverage matrix.
           </p>
+          {report.authorization && (
+            <div className="mt-1.5 font-mono text-[11px] text-neutral-500">
+              mode={report.authorization.mode}
+              {report.authorization.scopeSource ? ` · scope=${report.authorization.scopeSource}` : ''}
+              {report.authorization.ticket ? ` · ticket=${report.authorization.ticket}` : ''}
+              {' · confirmed '}
+              {report.authorization.confirmedAt.replace('T', ' ').slice(0, 19)}Z
+              {report.authorization.expiresAt ? ` · expires ${report.authorization.expiresAt.slice(0, 10)}` : ''}
+            </div>
+          )}
         </div>
         <div className="font-mono text-[11px] tabular-nums text-neutral-500">
           p50 {report.summary.latencyMs.p50}ms · p95 {report.summary.latencyMs.p95}ms · max {report.summary.latencyMs.max}ms

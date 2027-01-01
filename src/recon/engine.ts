@@ -1,6 +1,7 @@
 import type { SeverityLevel } from '../report/severity.js';
 import { nowEventTs, type PathfinderEventSink } from '../runner/events.js';
 import type { TargetSafetyOptions } from '../runner/safety.js';
+import type { TargetAuthorizationRecord } from '../runner/target-modes.js';
 import {
   DEFAULT_HTTP_ADMIN_PATHS,
   runExposureChecks,
@@ -22,6 +23,7 @@ export interface ReconOptions {
   /** Custom admin paths for HTTP panel discovery. */
   httpAdminPaths?: readonly string[];
   safety?: TargetSafetyOptions;
+  authorization?: TargetAuthorizationRecord;
   onEvent?: PathfinderEventSink;
   onProgress?: (completed: number, total: number, latest: PortScanResult) => void;
 }
@@ -34,6 +36,7 @@ export interface ReconReport {
   host: string;
   isLoopback: boolean;
   authorizedBy: 'loopback-default' | 'scope+allowlist';
+  authorization?: TargetAuthorizationRecord;
   scopeOwner?: string;
   preset: string;
   durationMs: number;
@@ -190,6 +193,7 @@ export async function runRecon(options: ReconOptions): Promise<ReconReport> {
     host: verified.host,
     isLoopback: verified.isLoopback,
     authorizedBy: verified.authorizedBy,
+    ...(options.authorization ? { authorization: options.authorization } : {}),
     ...(verified.scopeOwner ? { scopeOwner: verified.scopeOwner } : {}),
     preset,
     durationMs,
@@ -238,6 +242,17 @@ export function renderReconMarkdown(report: ReconReport): string {
   lines.push('# Pathfinder Network Recon Report');
   lines.push('');
   lines.push(`- **Target:** \`${report.host}\` (authorized by: \`${report.authorizedBy}\`)`);
+  if (report.authorization) {
+    const auth = report.authorization;
+    const parts = [
+      `mode=\`${auth.mode}\``,
+      `confirmed=\`${auth.confirmedAt}\``,
+      ...(auth.scopeSource ? [`scope=\`${auth.scopeSource}\``] : []),
+      ...(auth.ticket ? [`ticket=\`${escapeCell(auth.ticket)}\``] : []),
+      ...(auth.expiresAt ? [`expires=\`${auth.expiresAt}\``] : []),
+    ];
+    lines.push(`- **Authorization:** ${parts.join(' · ')}`);
+  }
   lines.push(`- **Generated:** \`${report.generatedAt}\``);
   lines.push(`- **Port Preset:** \`${report.preset}\` (${report.portsScanned} ports scanned)`);
   lines.push(`- **Duration:** ${report.durationMs} ms`);

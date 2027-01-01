@@ -10,6 +10,8 @@ Thumbs.db
 !.env.example
 scope.local.yaml
 scope.local.json
+.pathfinder/
+desktop/.pathfinder/
 
 # AI Studio artifacts
 metadata.json

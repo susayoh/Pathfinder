@@ -18,6 +18,21 @@ export const ALL_CATEGORIES = [
 export type TestCategory = (typeof ALL_CATEGORIES)[number];
 export type SeverityLevel = 'critical' | 'high' | 'medium' | 'low';
 export type RunMode = 'mock-waf' | 'live' | 'dry-run' | 'demo';
+export type TargetMode = 'local' | 'lab' | 'owned';
+
+export interface TargetAuthorizationRecord {
+  mode: TargetMode;
+  authorizedBy: 'loopback-default' | 'scope+allowlist';
+  target: string;
+  host: string;
+  confirmed: boolean;
+  confirmationText?: string;
+  confirmedAt: string;
+  expiresAt?: string;
+  ticket?: string;
+  scopeSource?: 'auto-generated' | 'manual';
+  scopeFile?: string;
+}
 
 export interface RawHeader {
   name: string;
@@ -233,6 +248,7 @@ export interface PathfinderReport {
   generatedAt: string;
   target: string;
   authorizedBy: 'loopback-default' | 'scope+allowlist';
+  authorization?: TargetAuthorizationRecord;
   dryRun: boolean;
   durationMs: number;
   summary: {
@@ -404,6 +420,7 @@ export interface ReconReport {
   host: string;
   isLoopback: boolean;
   authorizedBy: 'loopback-default' | 'scope+allowlist';
+  authorization?: TargetAuthorizationRecord;
   scopeOwner?: string;
   preset: string;
   durationMs: number;
@@ -442,6 +459,9 @@ export interface RunConfig {
   rateLimitRps: number;
   failOnSeverity: SeverityLevel | 'none';
   sessionConfigPath: string;
+  targetMode: TargetMode;
+  authorizationConfirmed: boolean;
+  authorizationTicket: string;
   scopeFilePath: string;
   allowHost: string;
   reconEnabled: boolean;

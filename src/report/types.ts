@@ -4,6 +4,7 @@ import type { CoverageSummary } from '../coverage/mapper.js';
 import type { FollowUpResult } from '../followup/rules.js';
 import type { ReconReport } from '../recon/engine.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
+import type { TargetAuthorizationRecord } from '../runner/target-modes.js';
 import type { CoverageMatrix } from './coverage-matrix.js';
 import type { SeverityLevel } from './severity.js';
 
@@ -140,6 +141,7 @@ export interface PathfinderReport {
   generatedAt: string;
   target: string;
   authorizedBy: 'loopback-default' | 'scope+allowlist';
+  authorization?: TargetAuthorizationRecord;
   dryRun: boolean;
   durationMs: number;
   summary: ReportSummary;
