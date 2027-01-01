@@ -33,8 +33,9 @@
   - Refuses non-localhost targets with exit code `2` unless **both** an unexpired ownership scope file (`ownershipConfirmed: true`, exact host/scheme/port, no wildcards) **and** a matching `--allow-host <host>` hard allowlist entry are provided.
   - Separates HTTP `429` rate-limit responses from WAF blocks so throttling never inflates block rates.
 - **Same-Origin Coverage Mapper** — Dependency-free HTML crawler extracting links, query parameters, and form fields (plus explicit `--seed` routes for API-only apps). Strictly enforces same-origin navigation, skips logout/destructive/admin paths, and generates targeted test cases across every discovered input surface.
-- **Markdown + JSON Reporting & Regression Diff** — Per-category block/allow rates, per-variation block rates, latency percentiles (`p50`/`p95`/`max`), exact serialized HTTP requests for every miss and false positive, and diffing against a previous JSON baseline (`newMisses`, `fixedMisses`, `newFalsePositives`, `fixedFalsePositives`, category deltas).
-- **CI Gating Mode** — `--ci` exits `1` whenever false positives exceed threshold, block rate drops below `--min-block-rate`, a regression appears against `--baseline`, or unexpected errors/429s occur.
+- **Markdown + JSON Reporting, Severity Ratings, Coverage Matrix & Regression Diff** — Report schema `1.1.0` (backward-compatible additive fields over `1.0.0`) adds an Executive Summary, data-driven severity ratings (`data/severity-rules.yaml`: `critical`/`high`/`medium`/`low` derived from category + analysis evidence), severity-sorted findings with reproduction requests, a per-route tested/untested coverage matrix with explicit untested surfaces, per-category/per-variation rates, latency percentiles (`p50`/`p95`/`max`), and baseline regression diffing (`newMisses`, `fixedMisses`, `newFalsePositives`, `fixedFalsePositives`, category deltas).
+- **Follow-Up Verification Checks (Opt-In)** — When enabled with `--follow-up`, executes budget-capped, rate-limited confirmation probes defined in `data/follow-up-rules.yaml` for interesting findings (stored-context checks on related routes for reflected inputs, sibling sensitive path checks for exposed-path misses, benign-input control requests for error signatures and missed attacks), linking each check to its parent finding.
+- **CI Gating Mode** — `--ci` exits `1` whenever false positives exceed threshold, block rate drops below `--min-block-rate`, any finding meets or exceeds `--fail-on-severity <level>`, a regression appears against `--baseline`, or unexpected errors/429s occur.
 - **Built-In Mock-WAF Self-Test** — `pathfinder selftest` launches a local mock WAF with explicitly planted gaps (6 misses + 1 false positive + HTML form) and asserts Pathfinder detects **exactly** those gaps.
 
 ---
@@ -160,6 +161,26 @@ node dist/cli.js run \
 - **Login flow** — supports `POST`/`GET`/`PUT` form or JSON bodies (including `jsonTemplate` with `{{username}}`/`{{password}}`) and validates success via status code, redirect target, and/or body marker before any test traffic is sent.
 - **Static session mode** — set `mode: "static"` with `cookieEnv` and/or `authorizationEnv` to read pre-obtained cookies or an `Authorization` header directly from environment variables.
 - **Session health & redaction** — detects mid-run expiry (`401`, redirect to login, or configured body marker), performs a single-flight re-login once, marks affected cases in JSON/Markdown reports, and redacts `Cookie`, `Authorization`, and `Set-Cookie` headers as well as known secret values from reports and errors.
+
+### Severity Ratings, Coverage Matrix & Follow-Up Verification
+
+Enable `--follow-up` (alongside `--analyze` and `--crawl`) for full severity escalation, route coverage matrix reporting, and automatic confirmation checks:
+
+```bash
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --crawl \
+  --analyze \
+  --follow-up \
+  --follow-up-budget 15 \
+  --ci --fail-on-severity high \
+  --report-json reports/full.json \
+  --report-md reports/full.md
+```
+
+- **Severity rules** (`data/severity-rules.yaml`) — customize base severities per category, false-positive severity, and escalation modifiers for leaked error signatures, reflection contexts, and timing anomalies. Override with `--severity-rules <path>`.
+- **Follow-up rules** (`data/follow-up-rules.yaml`) — customize confirmation rules (`stored-reflection`, `sibling-path`, `benign-control`) and per-rule check limits. Override with `--follow-up-rules <path>`; cap total requests with `--follow-up-budget <n>`.
+- **Schema versioning** — JSON reports carry `schemaVersion: "1.1.0"` and `schemaVersionNote` explaining additive backward compatibility with `1.0.0` baseline reports.
 
 ### Non-Localhost Authorized Targets
 

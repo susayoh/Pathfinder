@@ -34,12 +34,18 @@ function renderCaseDetails(title: string, items: ExecutedCaseResult[], headingLe
   lines.push(`${headingLevel} ${title} (${items.length})`);
   lines.push('');
   for (const item of items) {
+    const sevBadge = item.severity ? `[**${item.severity.level.toUpperCase()}**] ` : '';
     const flipBadge = item.retry?.flippedByChain
       ? ` · **FLIPPED by \`${escapeCell(item.retry.flippedByChain)}\`**`
       : '';
-    lines.push(`- **${escapeCell(item.id)}** — ${escapeCell(item.name)} (\`${item.category}\`, variation: \`${item.variationId}\`, HTTP ${item.statusCode ?? 'ERR'})${flipBadge}`);
+    lines.push(`- ${sevBadge}**${escapeCell(item.id)}** — ${escapeCell(item.name)} (\`${item.category}\`, variation: \`${item.variationId}\`, HTTP ${item.statusCode ?? 'ERR'})${flipBadge}`);
+    if (item.severity) {
+      lines.push(`  - Severity: \`${item.severity.level}\` (base: \`${item.severity.baseLevel}\`) — ${item.severity.reasons.map(escapeCell).join('; ')}`);
+    }
     lines.push(`  - Reason: ${escapeCell(item.reason)}`);
     lines.push(`  - Notes: ${escapeCell(item.notes)}`);
+    lines.push('');
+    lines.push('  **Reproduction Request:**');
     lines.push('');
     lines.push('  ```http');
     for (const reqLine of formatRawRequest(item).split('\n')) {
@@ -116,6 +122,14 @@ function renderCaseDetails(title: string, items: ExecutedCaseResult[], headingLe
           : 'no automatic re-login (static session)';
       lines.push(`  - **Session Expiry:** detected mid-run (${outcome})`);
     }
+    if (item.followUps && item.followUps.length > 0) {
+      lines.push(`  - **Follow-Up Checks (${item.followUps.length}):**`);
+      for (const fu of item.followUps) {
+        lines.push(
+          `    - \`${fu.kind}\` (${fu.confirmed ? '**CONFIRMED**' : 'not confirmed'}, HTTP ${fu.statusCode ?? 'ERR'}): ${escapeCell(fu.summary)}`,
+        );
+      }
+    }
   }
   return lines;
 }
@@ -128,8 +142,34 @@ export function renderMarkdownReport(report: PathfinderReport): string {
   lines.push('');
   lines.push(`- **Target:** \`${report.target}\` (authorized by: \`${report.authorizedBy}\`)`);
   lines.push(`- **Generated:** \`${report.generatedAt}\``);
+  lines.push(`- **Report Schema:** \`${report.schemaVersion}\` — ${escapeCell(report.schemaVersionNote)}`);
   lines.push(`- **Mode:** ${report.dryRun ? 'Dry-run (no requests sent)' : 'Live execution'}`);
   lines.push(`- **Duration:** ${report.durationMs} ms`);
+  lines.push('');
+
+  lines.push('## Executive Summary');
+  lines.push('');
+  const sev = summary.severityCounts;
+  const covText = report.coverageMatrix
+    ? `${report.coverageMatrix.coveragePercent.toFixed(2)}% (${report.coverageMatrix.surfacesTested}/${report.coverageMatrix.surfacesDiscovered} surfaces)`
+    : report.coverage
+      ? `${report.coverage.coveragePercent.toFixed(2)}% (${report.coverage.inputSurfacesCovered}/${report.coverage.inputSurfacesDiscovered} surfaces)`
+      : 'Not collected (run with `--crawl`)';
+  const diffText = report.diff
+    ? `${fmtDelta(report.diff.overallBlockRateDelta)} (new misses: ${report.diff.newMisses.length}, fixed: ${report.diff.fixedMisses.length}, new FP: ${report.diff.newFalsePositives.length})`
+    : 'No baseline provided';
+  const fuText = report.followUpSummary
+    ? `${report.followUpSummary.checksRun} check(s), ${report.followUpSummary.confirmedFindings} confirmed`
+    : 'Disabled';
+
+  lines.push('| KPI | Status |');
+  lines.push('| --- | --- |');
+  lines.push(`| Block Rate | **${fmtPct(summary.blockRate)}** (${summary.attacksBlocked}/${summary.totalAttacks} attacks blocked, ${summary.attacksMissed} missed) |`);
+  lines.push(`| False Positives | **${summary.falsePositives}** (${fmtPct(summary.falsePositiveRate)} of ${summary.totalClean} clean requests) |`);
+  lines.push(`| Finding Severities | critical: **${sev.critical}**, high: **${sev.high}**, medium: **${sev.medium}**, low: **${sev.low}** |`);
+  lines.push(`| Route/Param Coverage | ${covText} |`);
+  lines.push(`| Follow-Up Verification | ${fuText} |`);
+  lines.push(`| Diff vs Baseline | ${diffText} |`);
   lines.push('');
 
   lines.push('## Summary');
@@ -278,12 +318,65 @@ export function renderMarkdownReport(report: PathfinderReport): string {
     lines.push(`| Generated Surface Cases | ${cov.generatedCases} |`);
     lines.push(`| Skipped Paths | ${cov.skippedPaths.length} |`);
     lines.push('');
-    if (cov.surfaces.length > 0) {
+    if (report.coverageMatrix) {
+      const cm = report.coverageMatrix;
+      lines.push(`### Route Coverage Matrix (${cm.coveragePercent.toFixed(2)}% overall)`);
+      lines.push('');
+      lines.push(
+        `- Routes: ${cm.routesTested} tested, ${cm.routesPartial} partial, ${cm.routesUntested} untested (${cm.routesDiscovered} total)`,
+      );
+      lines.push(
+        `- Surfaces: ${cm.surfacesTested} tested / ${cm.surfacesDiscovered} discovered (${cm.surfacesUntested} untested)`,
+      );
+      lines.push('');
+      if (cm.routes.length > 0) {
+        lines.push('| Method | Path | Status | Cases Run | Params Tested | Params Untested |');
+        lines.push('| --- | --- | --- | ---: | --- | --- |');
+        for (const r of cm.routes) {
+          lines.push(
+            `| ${r.method} | \`${escapeCell(r.path)}\` | \`${r.status}\` | ${r.casesExecuted} | ${r.paramsTested.map((p) => `\`${escapeCell(p)}\``).join(', ') || '—'} | ${r.paramsUntested.map((p) => `\`${escapeCell(p)}\``).join(', ') || '—'} |`,
+          );
+        }
+        lines.push('');
+      }
+      if (cm.untestedSurfaces.length > 0) {
+        lines.push('#### Untested Surfaces');
+        lines.push('');
+        for (const u of cm.untestedSurfaces) {
+          lines.push(
+            `- ${u.method} \`${escapeCell(u.path)}\` (\`${u.kind}\`: \`${escapeCell(u.param)}\`, source: ${u.source})`,
+          );
+        }
+        lines.push('');
+      }
+    } else if (cov.surfaces.length > 0) {
       lines.push('| Method | Path | Surface | Parameter | Source | Categories Tested |');
       lines.push('| --- | --- | --- | --- | --- | --- |');
       for (const s of cov.surfaces) {
         lines.push(
           `| ${s.method} | \`${escapeCell(s.path)}\` | \`${s.kind}\` | \`${escapeCell(s.param)}\` | ${s.source} | ${s.categoriesTested.map((c) => `\`${c}\``).join(', ')} |`,
+        );
+      }
+      lines.push('');
+    }
+  }
+
+  if (report.followUpSummary) {
+    const fus = report.followUpSummary;
+    lines.push('## Follow-Up Verification Checks');
+    lines.push('');
+    lines.push('| Metric | Value |');
+    lines.push('| --- | ---: |');
+    lines.push(`| Checks Run / Budget | ${fus.checksRun} / ${fus.budget}${fus.budgetExhausted ? ' (budget reached)' : ''} |`);
+    lines.push(`| Confirmed Findings | ${fus.confirmedFindings} |`);
+    lines.push(`| Deduplicated Checks | ${fus.dedupedChecks} |`);
+    lines.push('');
+    if (report.followUps && report.followUps.length > 0) {
+      lines.push('| ID | Parent Finding | Kind | Status | Confirmed | Summary |');
+      lines.push('| --- | --- | --- | ---: | --- | --- |');
+      for (const fu of report.followUps) {
+        lines.push(
+          `| \`${fu.id}\` | \`${escapeCell(fu.parentCaseId)}\` | \`${fu.kind}\` | ${fu.statusCode ?? 'ERR'} | ${fu.confirmed ? '**YES**' : 'no'} | ${escapeCell(fu.summary)} |`,
         );
       }
       lines.push('');

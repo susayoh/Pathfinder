@@ -14,6 +14,15 @@ import {
 } from '../analysis/index.js';
 import type { RawHeader, TestCategory, Verdict } from '../corpus/schema.js';
 import {
+  buildFollowUpRequests,
+  loadFollowUpRules,
+  matchFollowUpRules,
+  type FollowUpResult,
+  type FollowUpRulesConfig,
+} from '../followup/rules.js';
+import type { SeverityRating } from '../report/severity.js';
+import type { ReportFollowUpSummary } from '../report/types.js';
+import {
   DEFAULT_RETRY_BUDGET,
   DEFAULT_RETRY_MAX_CHAIN_LENGTH,
   generateRetryCandidates,
@@ -115,6 +124,8 @@ export interface ExecutedCaseResult {
   retry?: RetrySummary;
   analysis?: CaseAnalysis;
   session?: CaseSessionInfo;
+  severity?: SeverityRating;
+  followUps?: FollowUpResult[];
 }
 
 export interface RunnerOptions {
@@ -162,6 +173,15 @@ export interface RunnerOptions {
    * cookie capture, expiry detection, single-flight re-login, and secret redaction.
    */
   sessionManager?: SessionManager;
+  /**
+   * When true, runs data-driven follow-up confirmation checks for interesting findings
+   * (missed attacks, error signatures, reflections, timing anomalies). Off by default.
+   */
+  followUp?: boolean;
+  /** Optional custom follow-up rules (defaults to bundled data/follow-up-rules.yaml). */
+  followUpRules?: FollowUpRulesConfig;
+  /** Maximum total follow-up HTTP requests sent during the run (default: 15). */
+  followUpBudget?: number;
   verdictOptions?: VerdictOptions;
   onProgress?: (completed: number, total: number, latest: ExecutedCaseResult) => void;
 }
@@ -174,6 +194,8 @@ export interface RunExecutionOutput {
   durationMs: number;
   results: ExecutedCaseResult[];
   session?: SessionManagerStats;
+  followUps?: FollowUpResult[];
+  followUpSummary?: ReportFollowUpSummary;
 }
 
 const BAN_BODY_RE = /rate[- ]?limit|too many requests|temporarily banned|ip banned|blocked due to repeated/i;
@@ -650,6 +672,132 @@ export async function runTestCases(
   const workerCount = Math.min(concurrency, Math.max(1, cases.length));
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
+  const followUpEnabled = options.followUp === true;
+  let followUps: FollowUpResult[] | undefined;
+  let followUpSummary: ReportFollowUpSummary | undefined;
+
+  if (followUpEnabled) {
+    const budget = Math.max(0, Math.floor(options.followUpBudget ?? 15));
+    const rulesConfig = options.followUpRules ?? loadFollowUpRules();
+    const collected: FollowUpResult[] = [];
+    const seenFollowUps = new Set<string>();
+    const byKind: Record<string, number> = {};
+    let dedupedChecks = 0;
+    let budgetExhausted = false;
+    let seq = 0;
+
+    // Order follow-ups deterministically by result order.
+    outer: for (const parent of results) {
+      const matchedRules = matchFollowUpRules(parent, rulesConfig);
+      if (matchedRules.length === 0) continue;
+
+      const parentFollowUps: FollowUpResult[] = [];
+      for (const rule of matchedRules) {
+        const plannedList = buildFollowUpRequests(parent, rule);
+        for (const planned of plannedList) {
+          const dedupKey = `${planned.kind}|${planned.request.method}|${planned.request.rawPath}`;
+          if (seenFollowUps.has(dedupKey)) {
+            dedupedChecks += 1;
+            continue;
+          }
+          if (collected.length >= budget) {
+            budgetExhausted = true;
+            parent.followUps = parentFollowUps.length > 0 ? parentFollowUps : undefined;
+            break outer;
+          }
+          seenFollowUps.add(dedupKey);
+
+          await limiter.acquire();
+          const extraHeaders: RawHeader[] = options.useXff
+            ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
+            : [];
+          const followUrl = new URL(planned.request.rawPath, target.url);
+          if (options.sessionManager) {
+            extraHeaders.push(...options.sessionManager.getRequestHeaders(followUrl));
+          }
+          const resp = await sendRequest(target, planned.request, {
+            timeoutMs,
+            extraHeaders: extraHeaders.length > 0 ? extraHeaders : undefined,
+          });
+          options.sessionManager?.captureResponse(resp, followUrl);
+
+          const finalHeaders = options.sessionManager
+            ? redactRequestHeaders([...planned.request.headers, ...extraHeaders.filter((h) => h.name.toLowerCase() === 'x-forwarded-for')])
+            : [...planned.request.headers, ...extraHeaders.filter((h) => h.name.toLowerCase() === 'x-forwarded-for')];
+
+          let confirmed = false;
+          let summary = '';
+          if (planned.kind === 'benign-control') {
+            if (rule.triggers.includes('error-signature')) {
+              const controlErrors = errorSignatures
+                ? matchErrorSignatures(resp.bodyPreview, errorSignatures)
+                : [];
+              confirmed = resp.statusCode !== undefined && resp.statusCode < 500 && controlErrors.length === 0;
+              summary = confirmed
+                ? `Benign control returned HTTP ${resp.statusCode} with no error signatures (confirms error is input-dependent).`
+                : `Benign control returned HTTP ${resp.statusCode ?? 'ERR'} with ${controlErrors.length} error match(es) (error may be route-wide).`;
+            } else {
+              confirmed = resp.statusCode !== undefined && resp.statusCode >= 200 && resp.statusCode < 400;
+              summary = confirmed
+                ? `Benign control reached route (HTTP ${resp.statusCode}), confirming missed attack hit a live endpoint.`
+                : `Benign control returned HTTP ${resp.statusCode ?? 'ERR'}.`;
+            }
+          } else if (planned.kind === 'sibling-path') {
+            confirmed = resp.statusCode === 200;
+            summary = confirmed
+              ? `Sibling path ${planned.request.path} returned HTTP 200 (exposed!).`
+              : `Sibling path ${planned.request.path} returned HTTP ${resp.statusCode ?? 'ERR'} (not exposed).`;
+          } else if (planned.kind === 'stored-reflection') {
+            const marker = planned.probeMarker ?? '';
+            confirmed = marker.length > 0 && resp.bodyPreview.includes(marker);
+            summary = confirmed
+              ? `Related route ${planned.request.path} echoed marker "${marker}" (HTTP ${resp.statusCode ?? 'ERR'}).`
+              : `Related route ${planned.request.path} did not echo marker (HTTP ${resp.statusCode ?? 'ERR'}).`;
+          }
+
+          seq += 1;
+          const fu: FollowUpResult = {
+            id: `fu-${seq}`,
+            parentCaseId: parent.id,
+            ruleId: planned.ruleId,
+            ruleLabel: planned.ruleLabel,
+            kind: planned.kind,
+            reason: planned.reason,
+            description: planned.description,
+            statusCode: resp.statusCode,
+            latencyMs: resp.latencyMs,
+            confirmed,
+            summary,
+            request: {
+              method: planned.request.method,
+              rawPath: planned.request.rawPath,
+              headers: finalHeaders,
+              body: planned.request.body,
+              transport: planned.request.transport,
+            },
+          };
+          collected.push(fu);
+          parentFollowUps.push(fu);
+          byKind[fu.kind] = (byKind[fu.kind] ?? 0) + 1;
+        }
+      }
+      if (parentFollowUps.length > 0) {
+        parent.followUps = parentFollowUps;
+      }
+    }
+
+    followUps = collected;
+    followUpSummary = {
+      enabled: true,
+      budget,
+      checksRun: collected.length,
+      confirmedFindings: collected.filter((f) => f.confirmed).length,
+      dedupedChecks,
+      budgetExhausted,
+      byKind,
+    };
+  }
+
   const finishedAtMs = Date.now();
   return {
     target,
@@ -659,5 +807,7 @@ export async function runTestCases(
     durationMs: finishedAtMs - startedAtMs,
     results,
     session: options.sessionManager?.getStats(),
+    followUps,
+    followUpSummary,
   };
 }

@@ -1,6 +1,9 @@
 import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
+import type { FollowUpResult } from '../followup/rules.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
+import type { CoverageMatrix } from './coverage-matrix.js';
+import type { SeverityLevel } from './severity.js';
 
 export interface CategoryMetrics {
   category: TestCategory;
@@ -51,6 +54,7 @@ export interface ReportSummary {
     p95: number;
     max: number;
   };
+  severityCounts: Record<SeverityLevel, number>;
 }
 
 export interface CategoryDelta {
@@ -117,8 +121,19 @@ export interface ReportSessionSummary {
   reauthenticatedCases: number;
 }
 
+export interface ReportFollowUpSummary {
+  enabled: boolean;
+  budget: number;
+  checksRun: number;
+  confirmedFindings: number;
+  dedupedChecks: number;
+  budgetExhausted: boolean;
+  byKind: Record<string, number>;
+}
+
 export interface PathfinderReport {
   schemaVersion: string;
+  schemaVersionNote: string;
   tool: string;
   generatedAt: string;
   target: string;
@@ -132,6 +147,9 @@ export interface PathfinderReport {
   analysisSummary?: ReportAnalysisSummary;
   sessionSummary?: ReportSessionSummary;
   coverage?: CoverageSummary;
+  coverageMatrix?: CoverageMatrix;
+  followUpSummary?: ReportFollowUpSummary;
+  followUps?: FollowUpResult[];
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];
   unexpectedStatuses: ExecutedCaseResult[];

@@ -5,7 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { loadErrorSignatures } from './analysis/index.js';
 import { ALL_CATEGORIES, analyzeCorpus, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
 import { crawlTargetSurfaces, generateCasesFromSurfaceMap, type CoverageSummary } from './coverage/index.js';
-import { buildReport, diffReports, evaluateCiGate, renderMarkdownReport, type PathfinderReport } from './report/index.js';
+import { loadFollowUpRules } from './followup/index.js';
+import {
+  buildReport,
+  diffReports,
+  evaluateCiGate,
+  loadSeverityRules,
+  renderMarkdownReport,
+  SEVERITY_LEVELS,
+  type PathfinderReport,
+  type SeverityLevel,
+} from './report/index.js';
 import { enforceTargetSafety, runTestCases, SafetyRefusalError } from './runner/index.js';
 import { runSelfTest } from './selftest/index.js';
 import { loadSessionConfig, SessionLoginError, SessionManager } from './session/index.js';
@@ -48,6 +58,10 @@ const VALUE_FLAGS = new Set([
   'baseline-samples',
   'timing-sigma',
   'session-config',
+  'severity-rules',
+  'fail-on-severity',
+  'follow-up-rules',
+  'follow-up-budget',
 ]);
 
 function defaultCorpusDir(): string {
@@ -172,6 +186,10 @@ Core Options (run):
   --baseline-samples <n>          Clean baseline requests per unique route for --analyze (default: 5)
   --timing-sigma <k>              Std-dev threshold for significantly-slower verdict (default: 3)
   --session-config <path>         Authenticated session YAML/JSON config (credentials read from env vars)
+  --follow-up                     Run data-driven follow-up checks for findings (off by default)
+  --follow-up-rules <path>        Custom YAML/JSON follow-up rules (default: data/follow-up-rules.yaml)
+  --follow-up-budget <n>          Max total follow-up HTTP requests (default: 15)
+  --severity-rules <path>         Custom YAML/JSON severity rules (default: data/severity-rules.yaml)
   --fail-on-duplicates            In validate mode, exit 1 if duplicate requests are detected
 
 Safety Options:
@@ -191,12 +209,23 @@ Reporting & CI Options:
   --ci                            Enable CI gate (exit 1 on drop, new miss, FP, or error)
   --min-block-rate <pct>          Minimum overall block rate % (default in --ci: none unless set)
   --max-false-positives <n>       Maximum allowed false positives (default: 0)
+  --fail-on-severity <level>      Fail CI gate on findings >= level (low|medium|high|critical)
   --regression-tolerance <pp>     Allowed block rate drop tolerance in percentage points (default: 0)
   --allow-errors                  Do not fail CI gate on network/timeout/429 responses
   --allow-429-as-blocked          Count HTTP 429 as blocked instead of rate-limited
   --strict-404                    Do not treat HTTP 404 as allowed on clean traffic
   --quiet                         Suppress per-request progress output
 `);
+}
+
+function parseSeverityFlag(parsed: ParsedArgs): SeverityLevel | undefined {
+  const raw = getOne(parsed, 'fail-on-severity');
+  if (!raw) return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (!(SEVERITY_LEVELS as readonly string[]).includes(lower)) {
+    throw new Error(`Invalid "--fail-on-severity" value "${raw}". Valid values: ${SEVERITY_LEVELS.join(', ')}`);
+  }
+  return lower as SeverityLevel;
 }
 
 function parseCategories(raw: string[]): TestCategory[] | undefined {
@@ -251,7 +280,25 @@ function printSummaryTable(report: PathfinderReport): void {
         `relogins=${ss.reloginCount} | expiredCases=${ss.expiredCases} | reauthenticated=${ss.reauthenticatedCases}\n`,
     );
   }
-  if (report.coverage) {
+  if (report.summary.severityCounts) {
+    const sc = report.summary.severityCounts;
+    process.stdout.write(
+      `Severities: critical=${sc.critical} | high=${sc.high} | medium=${sc.medium} | low=${sc.low}\n`,
+    );
+  }
+  if (report.followUpSummary) {
+    const fus = report.followUpSummary;
+    process.stdout.write(
+      `\nFollow-Up Checks: ${fus.checksRun}/${fus.budget} run | confirmed=${fus.confirmedFindings} | deduped=${fus.dedupedChecks}\n`,
+    );
+  }
+  if (report.coverageMatrix) {
+    const cm = report.coverageMatrix;
+    process.stdout.write(
+      `\nCoverage Matrix: ${cm.surfacesTested}/${cm.surfacesDiscovered} surfaces (${cm.coveragePercent.toFixed(2)}%) | ` +
+        `routes: ${cm.routesTested} tested, ${cm.routesPartial} partial, ${cm.routesUntested} untested\n`,
+    );
+  } else if (report.coverage) {
     const cov = report.coverage;
     process.stdout.write(
       `\nCoverage: ${cov.inputSurfacesCovered}/${cov.inputSurfacesDiscovered} input surfaces (${cov.coveragePercent.toFixed(2)}%), ` +
@@ -382,6 +429,7 @@ async function cmdDiff(parsed: ParsedArgs): Promise<number> {
       maxFalsePositives: parseNumberFlag(parsed, 'max-false-positives', 0),
       regressionTolerance: parseNumberFlag(parsed, 'regression-tolerance', 0),
       failOnErrors: !parsed.booleans.has('allow-errors'),
+      failOnSeverity: parseSeverityFlag(parsed),
     });
     if (!gate.passed) {
       process.stderr.write('\nCI Gate FAILED:\n');
@@ -517,6 +565,19 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     ? loadErrorSignatures(errorSignaturesPath)
     : undefined;
 
+  const followUp = parsed.booleans.has('follow-up');
+  const followUpRulesPath = getOne(parsed, 'follow-up-rules');
+  const followUpBudget = parseNumberFlag(parsed, 'follow-up-budget', 15);
+  if (followUpBudget !== undefined && (!Number.isInteger(followUpBudget) || followUpBudget < 1)) {
+    throw new Error(`Flag "--follow-up-budget" must be a positive integer, got "${followUpBudget}".`);
+  }
+  const followUpRules = followUp && followUpRulesPath
+    ? loadFollowUpRules(followUpRulesPath)
+    : undefined;
+  const severityRulesPath = getOne(parsed, 'severity-rules');
+  const severityRules = severityRulesPath ? loadSeverityRules(severityRulesPath) : undefined;
+  const failOnSeverity = parseSeverityFlag(parsed);
+
   const execution = await runTestCases(expanded, {
     targetUrl,
     safety: { scope, hardAllowlist },
@@ -534,6 +595,9 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     baselineSamplesPerRoute,
     timingSigmaThreshold,
     sessionManager,
+    followUp,
+    followUpRules,
+    followUpBudget,
     verdictOptions: {
       treat429AsBlocked: parsed.booleans.has('allow-429-as-blocked'),
       allow404AsAllowed: !parsed.booleans.has('strict-404'),
@@ -551,7 +615,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
         },
   });
 
-  const report = buildReport(execution, { coverage });
+  const report = buildReport(execution, { coverage, severityRules });
 
   const baselinePath = getOne(parsed, 'baseline');
   if (baselinePath) {
@@ -579,6 +643,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
       maxFalsePositives: parseNumberFlag(parsed, 'max-false-positives', 0),
       regressionTolerance: parseNumberFlag(parsed, 'regression-tolerance', 0),
       failOnErrors: !parsed.booleans.has('allow-errors'),
+      failOnSeverity,
     });
     if (!gate.passed) {
       process.stderr.write('\nCI Gate FAILED:\n');

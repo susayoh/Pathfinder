@@ -1,6 +1,13 @@
 import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
 import type { ExecutedCaseResult, RunExecutionOutput } from '../runner/runner.js';
+import { buildCoverageMatrix } from './coverage-matrix.js';
+import {
+  compareSeverityDesc,
+  countSeverities,
+  deriveSeverity,
+  type SeverityRulesConfig,
+} from './severity.js';
 import type {
   CategoryMetrics,
   FlippedCaseSummary,
@@ -10,6 +17,10 @@ import type {
   ReportSessionSummary,
   VariationMetrics,
 } from './types.js';
+
+export const REPORT_SCHEMA_VERSION = '1.1.0';
+export const REPORT_SCHEMA_VERSION_NOTE =
+  'SemVer 1.1.0: additive optional fields (severity, severityCounts, coverageMatrix, followUps, followUpSummary, schemaVersionNote) remain backward-compatible with 1.0.0 baseline JSON reports.';
 
 function roundPct(num: number, den: number): number | null {
   if (den === 0) return null;
@@ -37,14 +48,30 @@ function isError(r: ExecutedCaseResult): boolean {
 
 export function buildReport(
   execution: RunExecutionOutput,
-  options: { coverage?: CoverageSummary; generatedAt?: string } = {},
+  options: {
+    coverage?: CoverageSummary;
+    generatedAt?: string;
+    severityRules?: SeverityRulesConfig;
+  } = {},
 ): PathfinderReport {
-  const results = execution.results;
-  const misses = results.filter(isMiss);
-  const falsePositives = results.filter(isFalsePositive);
+  const results = execution.results.map((r) => {
+    if (isMiss(r) || isFalsePositive(r)) {
+      return {
+        ...r,
+        severity: deriveSeverity(r, options.severityRules),
+      };
+    }
+    return r;
+  });
+  const misses = results.filter(isMiss).sort(compareSeverityDesc);
+  const falsePositives = results.filter(isFalsePositive).sort(compareSeverityDesc);
   const unexpectedStatuses = results.filter((r) => r.failureKind === 'unexpected-status');
   const rateLimited = results.filter((r) => r.failureKind === 'rate-limited');
   const errors = results.filter(isError);
+  const severityCounts = countSeverities([...misses, ...falsePositives]);
+  const coverageMatrix = options.coverage
+    ? buildCoverageMatrix(options.coverage, results)
+    : undefined;
 
   const attacks = results.filter((r) => r.expectedVerdict === 'blocked');
   const clean = results.filter((r) => r.expectedVerdict === 'allowed');
@@ -224,7 +251,8 @@ export function buildReport(
   }
 
   return {
-    schemaVersion: '1.0.0',
+    schemaVersion: REPORT_SCHEMA_VERSION,
+    schemaVersionNote: REPORT_SCHEMA_VERSION_NOTE,
     tool: 'pathfinder',
     generatedAt: options.generatedAt ?? execution.finishedAt,
     target: execution.target.url.origin,
@@ -249,6 +277,7 @@ export function buildReport(
         p95: percentile(latencies, 95),
         max: latencies.length > 0 ? Math.max(...latencies) : 0,
       },
+      severityCounts,
     },
     byCategory,
     byVariation,
@@ -256,6 +285,9 @@ export function buildReport(
     analysisSummary,
     sessionSummary,
     coverage: options.coverage,
+    coverageMatrix,
+    followUpSummary: execution.followUpSummary,
+    followUps: execution.followUps,
     misses,
     falsePositives,
     unexpectedStatuses,

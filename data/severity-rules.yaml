@@ -1,0 +1,88 @@
+schemaVersion: "1.0.0"
+description: Data-driven severity derivation rules for Pathfinder WAF findings (missed attacks and false positives).
+
+# Base severity assigned to missed attack cases by category.
+categoryBaseSeverity:
+  command-injection: critical
+  sqli: critical
+  xxe: critical
+  ssti: critical
+  ssrf: high
+  path-traversal: high
+  nosql-injection: high
+  xss: high
+  ldap-injection: high
+  header-injection: medium
+  crlf-injection: medium
+  open-redirect: medium
+  sensitive-file-probes: medium
+  clean: low
+
+# Default severity for false positives on legitimate clean traffic.
+falsePositiveSeverity: medium
+
+# Escalation modifiers derived from opt-in response analysis evidence.
+# Each matching modifier either raises severity by `boost` steps or enforces `minSeverity`
+# (whichever is higher). Order: low < medium < high < critical.
+modifiers:
+  - id: error-database
+    when: error-category
+    value: database
+    minSeverity: critical
+    boost: 1
+    reason: Database error signature leaked in response body.
+
+  - id: error-stack-trace
+    when: error-category
+    value: stack-trace
+    minSeverity: high
+    boost: 1
+    reason: Application stack trace leaked in response body.
+
+  - id: error-framework-debug
+    when: error-category
+    value: framework-debug
+    minSeverity: high
+    boost: 1
+    reason: Framework debug page exposed in response body.
+
+  - id: error-template
+    when: error-category
+    value: template
+    minSeverity: high
+    boost: 1
+    reason: Template engine error signature leaked in response body.
+
+  - id: reflection-script
+    when: reflection-context
+    value: script
+    minSeverity: critical
+    boost: 1
+    reason: Input reflected directly inside an executable script context.
+
+  - id: reflection-html-attr
+    when: reflection-context
+    value: html-attribute
+    minSeverity: high
+    boost: 1
+    reason: Input reflected inside an HTML attribute context.
+
+  - id: reflection-html-tag
+    when: reflection-context
+    value: html-tag
+    minSeverity: high
+    boost: 1
+    reason: Input reflected inside an HTML tag context.
+
+  - id: reflection-plain-text
+    when: reflection-context
+    value: plain-text
+    minSeverity: medium
+    boost: 0
+    reason: Input reflected in plain-text response body.
+
+  - id: timing-anomaly
+    when: timing-slower
+    minSeverity: high
+    boost: 1
+    reason: Response was significantly slower than route baseline (potential blind/time-based impact).

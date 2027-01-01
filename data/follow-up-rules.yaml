@@ -1,0 +1,54 @@
+schemaVersion: "1.0.0"
+description: Data-driven follow-up verification rules executed automatically (when --follow-up is enabled) for interesting findings.
+
+rules:
+  - id: reflection-stored-context
+    label: Stored-context reflection check on related routes
+    kind: stored-reflection
+    enabled: true
+    triggers:
+      - reflected
+    maxChecks: 3
+    relatedRoutes:
+      - /api/comments
+      - /api/profile
+      - /search
+    probeValue: "pf-confirm-check"
+    reason: Checks related read/render routes to verify whether reflected input persists or echoes elsewhere.
+
+  - id: exposed-path-siblings
+    label: Sibling sensitive path exposure check
+    kind: sibling-path
+    enabled: true
+    triggers:
+      - missed-attack
+    categories:
+      - sensitive-file-probes
+      - path-traversal
+    maxChecks: 3
+    siblingPaths:
+      - /.git/HEAD
+      - /.env
+      - /.htaccess
+      - /.svn/entries
+    reason: Checks sibling sensitive configuration and VCS metadata paths after an exposed-path miss.
+
+  - id: error-signature-benign-control
+    label: Benign-input control request for error signature
+    kind: benign-control
+    enabled: true
+    triggers:
+      - error-signature
+    maxChecks: 1
+    controlValue: "hello-pathfinder"
+    reason: Replays the same route with benign input to confirm whether the leaked error signature depends on the attack payload.
+
+  - id: missed-attack-benign-control
+    label: Benign-input control request for missed attack
+    kind: benign-control
+    enabled: true
+    triggers:
+      - missed-attack
+    maxChecks: 1
+    controlValue: "hello-pathfinder"
+    reason: Confirms the target route serves normal traffic (200) and compares status against the missed attack request.

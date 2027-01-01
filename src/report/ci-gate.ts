@@ -1,3 +1,4 @@
+import { meetsSeverityThreshold, type SeverityLevel } from './severity.js';
 import type { PathfinderReport } from './types.js';
 
 export interface CiGateOptions {
@@ -13,6 +14,8 @@ export interface CiGateOptions {
   failOnNewMiss?: boolean;
   /** Fail if network/timeout errors or unexpected status codes occur (default: true). */
   failOnErrors?: boolean;
+  /** Fail if any finding (missed attack or false positive) meets or exceeds this severity. */
+  failOnSeverity?: SeverityLevel;
 }
 
 export interface CiGateResult {
@@ -69,6 +72,22 @@ export function evaluateCiGate(
     if (d.newFalsePositives.length > 0) {
       failures.push(
         `Regression diff found ${d.newFalsePositives.length} new false positive(s): ${d.newFalsePositives.map((f) => f.id).slice(0, 10).join(', ')}${d.newFalsePositives.length > 10 ? ', ...' : ''}.`,
+      );
+    }
+  }
+
+  if (options.failOnSeverity) {
+    const threshold = options.failOnSeverity;
+    const offending = [...report.misses, ...report.falsePositives].filter(
+      (item) => item.severity && meetsSeverityThreshold(item.severity.level, threshold),
+    );
+    if (offending.length > 0) {
+      const sample = offending
+        .map((i) => `${i.id} (${i.severity!.level})`)
+        .slice(0, 10)
+        .join(', ');
+      failures.push(
+        `Found ${offending.length} finding(s) at or above severity "${threshold}": ${sample}${offending.length > 10 ? ', ...' : ''}.`,
       );
     }
   }
