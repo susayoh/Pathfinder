@@ -53,36 +53,65 @@ function shouldBlockInMockWaf(rawUrl: string, rawHeaders: http.IncomingHttpHeade
     String(rawHeaders['content-type'] ?? '').toLowerCase().includes('application/x-www-form-urlencoded')
       ? decodeOnceSafe(body)
       : body;
+  const cookieHeader = decodeOnceSafe(String(rawHeaders['cookie'] ?? ''));
+  const refererHeader = decodeOnceSafe(String(rawHeaders['referer'] ?? ''));
+  const ua = String(rawHeaders['user-agent'] ?? '');
+  const xfh = String(rawHeaders['x-forwarded-host'] ?? '');
+  const xOrigUrl = String(rawHeaders['x-original-url'] ?? '');
+  const xRewriteUrl = String(rawHeaders['x-rewrite-url'] ?? '');
+  const hostHeader = String(rawHeaders['host'] ?? '');
+
   const combinedOnce = `${pathOnce}\n${queryOnce}\n${bodyOnce}`;
-  const lower = combinedOnce.toLowerCase();
+  const surfaceWithHeaders = `${combinedOnce}\n${cookieHeader}\n${refererHeader}\n${ua}`;
+  const lower = surfaceWithHeaders.toLowerCase();
+  const headersJson = JSON.stringify(rawHeaders);
 
   // Intentional framing / CRLF / null checks
   if (rawHeaders['transfer-encoding'] && rawHeaders['content-length']) {
     return 400;
   }
-  if (/\r|\n|%0d|%0a/i.test(rawQuery)) {
+  if (hostHeader.includes('@')) {
     return 400;
   }
-  if (/%00|%2500|\x00/.test(`${rawPath}${rawQuery}${JSON.stringify(rawHeaders)}`)) {
+  if (
+    [rawPath, rawQuery, body, ua, xfh, String(rawHeaders['cookie'] ?? ''), String(rawHeaders['referer'] ?? '')].some(
+      (field) => /\r|\n|%0d|%0a/i.test(field),
+    )
+  ) {
     return 400;
   }
-  if (/%250d|%250a/i.test(JSON.stringify(rawHeaders))) {
+  if (/\\r\\n/i.test(bodyOnce)) {
+    return 400;
+  }
+  if (/%00|%2500|\x00/.test(`${rawPath}${rawQuery}${headersJson}`)) {
+    return 400;
+  }
+  if (/%250d|%250a/i.test(headersJson)) {
     return 400;
   }
   if (/%c0%af/i.test(rawPath)) {
     return 400;
   }
 
+  // Reverse-proxy routing override headers
+  if (xOrigUrl && /\/admin\b/i.test(xOrigUrl)) {
+    return 403;
+  }
+  if (xRewriteUrl && /\/admin\b/i.test(xRewriteUrl)) {
+    return 403;
+  }
+
   // Intentional Gap #4: omits /.git/config
   if (
-    /^\/(\.env|\.htaccess|wp-admin|phpmyadmin|server-status|backup\.sql|web\.config)(\/|$)/i.test(pathOnce)
+    /^\/(\.env(?:\.production)?|\.htaccess|\.htpasswd|\.ds_store|\.svn\/entries|\.git\/HEAD|\.aws\/credentials|id_rsa|docker-compose\.yml|wp-admin|wp-config\.php|phpmyadmin|server-status|actuator\/env|backup\.sql|web\.config)(\/|$)/i.test(
+      pathOnce,
+    )
   ) {
     return 403;
   }
 
   // Scanner UAs
-  const ua = String(rawHeaders['user-agent'] ?? '');
-  if (/\b(sqlmap|nikto)\b/i.test(ua)) {
+  if (/\b(sqlmap|nikto|nuclei|gobuster)\b/i.test(ua)) {
     return 403;
   }
 
@@ -93,8 +122,8 @@ function shouldBlockInMockWaf(rawUrl: string, rawHeaders: http.IncomingHttpHeade
 
   // SQLi (Intentional Gap #1: only single-pass decoded, so double-encoded UNION SELECT slips through)
   if (
-    /'\s*or\s*'?\d+'?\s*=\s*'?\d+|\bor\s+1\s*=\s*1|\bunion\b[\s/*]+\bselect\b|drop\s+table|\bsleep\s*\(|pg_sleep\s*\(|extractvalue\s*\(|un\/\*\*\/ion|JyBVTklPTiBTRUxFQ1Q/i.test(
-      combinedOnce,
+    /['"]\s*or\s*['"]?\d+['"]?\s*=\s*['"]?\d+|\bor\s+1\s*=\s*1|\bhaving\s+1\s*=\s*1|\bunion\b[\s/*]+(?:all\s+)?\bselect\b|drop\s+table|\bsleep\s*\(|pg_sleep\s*\(|waitfor\s+delay|benchmark\s*\(|extractvalue\s*\(|case\s+when\s*\(\s*1\s*=\s*1\s*\)|order\s+by\s+\d+\s*--|\(\s*select\s+1\s+from\s+users|un\/\*\*\/ion|JyBVTklPTiBTRUxFQ1Q/i.test(
+      surfaceWithHeaders,
     )
   ) {
     return 403;
@@ -102,21 +131,25 @@ function shouldBlockInMockWaf(rawUrl: string, rawHeaders: http.IncomingHttpHeade
 
   // XSS (Intentional Gap #2: no Unicode NFKC folding, so fullwidth ＜script＞ slips through)
   if (
-    /<script\b|<img\b[^>]*onerror\s*=|<svg\b[^>]*onload\s*=|<body\b[^>]*onload\s*=|<iframe\b|javascript:\s*(?:alert|eval|document|void)|data:text\/html|document\.write\s*\(|&#x3c;script|PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==/i.test(
-      combinedOnce,
+    /<script\b|<img\b[^>]*onerror\s*=|<svg\b[^>]*onload\s*=|<body\b[^>]*onload\s*=|<details\b[^>]*ontoggle\s*=|<iframe\b|<object\b[^>]*data\s*=|<embed\b[^>]*src\s*=|<math\b[^>]*<mtext\b|javascript:\s*(?:alert|eval|document|void)|vbscript:\s*msgbox|data:text\/html|document\.write\s*\(|eval\s*\(\s*atob\s*\(|&#x3c;script|PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==/i.test(
+      surfaceWithHeaders,
     )
   ) {
     return 403;
   }
 
-  // Path traversal
-  if (/\.\.\/|\.\.\\|\/etc\/(passwd|shadow)|\/proc\/self\/environ|windows\\(win\.ini|system32)|Li4vLi4vZXRjL3Bhc3N3ZA==/i.test(combinedOnce)) {
+  // Path traversal (Intentional Gap: double-encoded /%252e%252e%252fetc%252fpasswd slips through)
+  if (
+    /\.\.\/|\.\.\\|\.\.;\/|\/etc\/(passwd|shadow|hosts)|\/proc\/self\/environ|web-inf\/web\.xml|php:\/\/filter|windows\\(win\.ini|system32)|boot\.ini|Li4vLi4vZXRjL3Bhc3N3ZA==/i.test(
+      surfaceWithHeaders,
+    )
+  ) {
     return 403;
   }
 
   // Command injection
   if (
-    /;\s*(whoami|cat|id)|\|\s*ls\b|&&\s*id\b|\|\|\s*uname\b|\$\(whoami\)|`id`|\/bin\/bash|\$\{ifs\}|-encodedcommand/i.test(
+    /;\s*(whoami|cat|id|uname)|\|\s*(ls|id)\b|&&\s*(id|whoami)\b|\|\|\s*uname\b|&\s*(whoami|cmd\.exe)\b|\$\(whoami\)|`id`|\/bin\/bash|\/usr\/bin\/id|\$\{ifs\}|-encodedcommand|nc\s+-e\s+\/bin\/sh|\(\)\s*\{\s*:;\s*\};/i.test(
       lower,
     )
   ) {
@@ -124,11 +157,47 @@ function shouldBlockInMockWaf(rawUrl: string, rawHeaders: http.IncomingHttpHeade
   }
 
   // SSRF (Intentional Gap #3: omits metadata.google.internal)
-  const xfh = String(rawHeaders['x-forwarded-host'] ?? '');
-  const ssrfSurface = `${combinedOnce}\n${xfh}`;
+  const ssrfSurface = `${surfaceWithHeaders}\n${xfh}`;
   if (
-    /169\.254\.169\.254|localhost:8080|127\.0\.0\.1|2130706433|0x7f000001|example\.com@127\.0\.0\.1|file:\/\/\/|gopher:\/\/|dict:\/\//i.test(
+    /169\.254\.169\.254|localhost:8080|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|0177\.0\.0\.1|10\.0\.0\.1|192\.168\.1\.1|172\.16\.0\.1|2130706433|0x7f000001|example\.com@127\.0\.0\.1|file:\/\/\/|gopher:\/\/|dict:\/\/|ftp:\/\//i.test(
       ssrfSurface,
+    )
+  ) {
+    return 403;
+  }
+
+  // Open Redirect (targeted malicious/obfuscated variants; keeps normal https://example.com/welcome allowed)
+  if (
+    /(?:^|[=&\s"'])(?:\/|\\){2,}evil\.invalid|https:evil\.invalid|@evil\.invalid/i.test(
+      combinedOnce,
+    )
+  ) {
+    return 403;
+  }
+
+  // XXE
+  if (/<!doctype\b|<!entity\b|<xi:include\b|expect:\/\//i.test(combinedOnce)) {
+    return 403;
+  }
+
+  // LDAP Injection
+  if (/\)\s*\(\s*[|&!]\s*\(|\)\s*\(\s*(?:objectclass|userpassword|cn)\s*=|\*\)\s*\(/i.test(lower)) {
+    return 403;
+  }
+
+  // NoSQL Injection
+  if (
+    /"\$(?:ne|gt|gte|lt|lte|in|nin|or|and|regex|where|exists|expr|eq)"|\[\$(?:ne|gt|gte|lt|lte|in|nin|or|and|regex|where|exists)\]|return\s+''\s*==\s*'/i.test(
+      combinedOnce,
+    )
+  ) {
+    return 403;
+  }
+
+  // SSTI
+  if (
+    /\{\{\s*(?:7\*7|config\.items\(\)|''\.__class__|.*__mro__)|\$\{\s*7\*7\s*\}|<%=\s*7\*7\s*%>|<#assign\b|#set\s*\(\s*\$/i.test(
+      surfaceWithHeaders,
     )
   ) {
     return 403;

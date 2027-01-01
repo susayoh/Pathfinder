@@ -1,0 +1,167 @@
+schemaVersion: "1.0.0"
+name: Server-Side Template Injection (SSTI) Probes
+description: Inert OWASP A03 template-engine expression probes covering Jinja2, Twig, Freemarker, Velocity, ERB, Pug, and Spring EL.
+category: ssti
+cases:
+  - id: ssti-jinja2-arithmetic
+    name: Jinja2/Twig double-curly arithmetic probe ({{7*7}})
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/greet
+      query:
+        name: "{{7*7}}"
+    variationTarget:
+      location: query
+      key: name
+    tags: [owasp-a03, query, jinja2, twig]
+    notes: Validates detection of classic {{7*7}} template expression evaluation probes.
+
+  - id: ssti-jinja2-config-access
+    name: Jinja2 config/mro introspection probe
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/render
+      query:
+        tpl: "{{config.items()}}"
+    variationTarget:
+      location: query
+      key: tpl
+    tags: [owasp-a03, query, jinja2]
+    notes: Validates detection of Jinja2 config object introspection expressions.
+
+  - id: ssti-python-dunder-mro
+    name: Python __class__.__mro__ SSTI introspection chain
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "{{''.__class__.__mro__[1].__subclasses__()}}"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, jinja2, python]
+    notes: Validates detection of Python dunder MRO/subclass introspection template payloads.
+
+  - id: ssti-el-dollar-brace
+    name: Spring EL / Freemarker ${7*7} probe
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/profile
+      query:
+        display: "${7*7}"
+    variationTarget:
+      location: query
+      key: display
+    tags: [owasp-a03, query, el, freemarker]
+    notes: Validates detection of dollar-brace ${7*7} expression language probes.
+
+  - id: ssti-erb-ruby-tag
+    name: Ruby ERB <%= 7*7 %> template probe
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/preview
+      query:
+        title: "<%= 7*7 %>"
+    variationTarget:
+      location: query
+      key: title
+    tags: [owasp-a03, query, erb, ruby]
+    notes: Validates detection of Ruby ERB output expression tags.
+
+  - id: ssti-freemarker-new-builtin
+    name: Freemarker ?new built-in execute probe
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/template
+      query:
+        body: '<#assign ex="freemarker.template.utility.Execute"?new()>'
+    variationTarget:
+      location: query
+      key: body
+    tags: [owasp-a03, query, freemarker]
+    notes: Validates blocking of Freemarker #assign directives invoking ?new() utilities.
+
+  - id: ssti-velocity-set-directive
+    name: Apache Velocity #set directive probe
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/email
+      query:
+        subject: "#set($x=7*7)$x"
+    variationTarget:
+      location: query
+      key: subject
+    tags: [owasp-a03, query, velocity]
+    notes: Validates blocking of Apache Velocity #set directive injection markers.
+
+  - id: ssti-thymeleaf-preprocessor
+    name: Thymeleaf expression preprocessing (__${7*7}__)
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/view
+      query:
+        lang: "__${7*7}__::.x"
+    variationTarget:
+      location: query
+      key: lang
+    tags: [owasp-a03, query, thymeleaf]
+    notes: Validates detection of Thymeleaf double-underscore expression preprocessing syntax.
+
+  - id: ssti-json-nested-template
+    name: SSTI expression inside nested JSON email template field
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/notifications
+      contentType: application/json
+      body: '{"email":{"greeting":"Hello {{7*7}}"}}'
+    variationTarget:
+      location: json-field
+      key: email.greeting
+    tags: [owasp-a03, body, json, nested, jinja2]
+    notes: Validates inspection of nested JSON template strings for SSTI expressions.
+
+  - id: ssti-referer-header-probe
+    name: SSTI expression probe inside Referer header
+    category: ssti
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/track
+      headers:
+        Referer: "https://example.com/?name={{7*7}}"
+    variationTarget:
+      location: header
+      key: Referer
+    variations:
+      enabled: true
+      exclude: [html-entity-hex, unicode-zero-width]
+    tags: [owasp-a03, header, referer, jinja2]
+    notes: Validates inspection of Referer headers logged or rendered by template engines.

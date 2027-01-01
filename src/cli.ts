@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadErrorSignatures } from './analysis/index.js';
-import { ALL_CATEGORIES, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
+import { ALL_CATEGORIES, analyzeCorpus, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
 import { crawlTargetSurfaces, generateCasesFromSurfaceMap, type CoverageSummary } from './coverage/index.js';
 import { buildReport, diffReports, evaluateCiGate, renderMarkdownReport, type PathfinderReport } from './report/index.js';
 import { enforceTargetSafety, runTestCases, SafetyRefusalError } from './runner/index.js';
@@ -172,6 +172,7 @@ Core Options (run):
   --baseline-samples <n>          Clean baseline requests per unique route for --analyze (default: 5)
   --timing-sigma <k>              Std-dev threshold for significantly-slower verdict (default: 3)
   --session-config <path>         Authenticated session YAML/JSON config (credentials read from env vars)
+  --fail-on-duplicates            In validate mode, exit 1 if duplicate requests are detected
 
 Safety Options:
   --scope <path>                  Ownership scope JSON/YAML file (required for non-localhost targets)
@@ -276,9 +277,45 @@ async function cmdValidate(parsed: ParsedArgs): Promise<number> {
     tags: tags.length > 0 ? tags : undefined,
     includeClean: !parsed.booleans.has('no-clean'),
   });
-  process.stdout.write(`Valid corpus (${loaded.sources.length} file(s), ${loaded.cases.length} case(s)):\n`);
-  for (const [cat, count] of Object.entries(loaded.byCategory).sort(([a], [b]) => a.localeCompare(b))) {
-    process.stdout.write(`  ${cat.padEnd(22)} ${count}\n`);
+  const analysis = analyzeCorpus(loaded);
+
+  const outJson = getOne(parsed, 'report-json') ?? getOne(parsed, 'out-json');
+  if (outJson) {
+    writeFileEnsuringDir(outJson, JSON.stringify(analysis, null, 2) + '\n');
+  }
+
+  process.stdout.write(
+    `Valid corpus (${analysis.sourceCount} file(s), ${analysis.totalCases} case(s): ` +
+      `${analysis.totalAttacks} attack, ${analysis.totalClean} clean):\n`,
+  );
+  process.stdout.write('\nBy Category:\n');
+  for (const [cat, count] of Object.entries(analysis.byCategory).sort(([a], [b]) => a.localeCompare(b))) {
+    process.stdout.write(`  ${cat.padEnd(24)} ${count}\n`);
+  }
+  process.stdout.write('\nInjection Points:\n');
+  for (const [pt, count] of Object.entries(analysis.injectionPoints).sort(([a], [b]) => a.localeCompare(b))) {
+    process.stdout.write(`  ${pt.padEnd(24)} ${count}\n`);
+  }
+  const hdrEntries = Object.entries(analysis.headerTargets).sort(([a], [b]) => a.localeCompare(b));
+  if (hdrEntries.length > 0) {
+    process.stdout.write('\nTargeted Headers:\n');
+    for (const [hdr, count] of hdrEntries) {
+      process.stdout.write(`  ${hdr.padEnd(24)} ${count}\n`);
+    }
+  }
+  process.stdout.write(
+    `\nDuplicates: exact=${analysis.exactDuplicates.length} | normalized=${analysis.normalizedDuplicates.length}\n`,
+  );
+  for (const grp of analysis.exactDuplicates) {
+    process.stdout.write(`  EXACT: ${grp.caseIds.join(', ')}\n`);
+  }
+  for (const grp of analysis.normalizedDuplicates) {
+    process.stdout.write(`  NORMALIZED: ${grp.caseIds.join(', ')}\n`);
+  }
+
+  if (parsed.booleans.has('fail-on-duplicates') && analysis.normalizedDuplicates.length > 0) {
+    process.stderr.write('\nValidation FAILED: duplicate requests detected.\n');
+    return 1;
   }
   return 0;
 }

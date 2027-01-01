@@ -1,0 +1,166 @@
+schemaVersion: "1.0.0"
+name: CRLF Injection Signatures
+description: Non-destructive HTTP response-splitting and log-forging CRLF injection probes across query, path, form, JSON, and header targets.
+category: crlf-injection
+cases:
+  - id: crlf-query-set-cookie
+    name: Encoded CRLF Set-Cookie splitting probe in query
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /lang
+      rawQuery: "locale=en%0d%0aSet-Cookie:%20session=forged"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, query, response-splitting]
+    notes: Validates detection of percent-encoded CRLF attempting Set-Cookie response splitting.
+
+  - id: crlf-query-location-header
+    name: Encoded CRLF Location header injection in query
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /download
+      rawQuery: "name=report%0d%0aLocation:%20https://evil.invalid"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, query, location]
+    notes: Validates detection of encoded CRLF injecting a Location redirect header.
+
+  - id: crlf-query-content-length
+    name: Encoded CRLF Content-Length framing split in query
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/export
+      rawQuery: "format=csv%0d%0aContent-Length:%200%0d%0a%0d%0a"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, query, response-splitting]
+    notes: Validates blocking of double-CRLF sequences attempting HTTP response body splitting.
+
+  - id: crlf-path-segment
+    name: Encoded CRLF embedded in URL path segment
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /files/doc%0d%0aX-Test:%201
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, path]
+    notes: Validates blocking of encoded CR/LF sequences inside URL path segments.
+
+  - id: crlf-cr-only-query
+    name: Bare encoded CR (%0d) control character in query
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/log
+      rawQuery: "event=ok%0dFAKE_ENTRY"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, query, log-forging]
+    notes: Validates blocking of standalone encoded carriage-return log-forging characters.
+
+  - id: crlf-utf8-unicode-line-sep
+    name: Encoded CR/LF uppercase hex evasion (%0D%0A)
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/theme
+      rawQuery: "color=blue%0D%0AX-Header:%20value"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, query, case-evasion]
+    notes: Validates case-insensitive detection of uppercase %0D%0A sequences.
+
+  - id: crlf-user-agent-header
+    name: Encoded CRLF log-forging sequence in User-Agent
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/status
+      headers:
+        User-Agent: "Mozilla/5.0%0d%0aX-Log-Forged:%20true"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, header, user-agent]
+    notes: Validates detection of percent-encoded CRLF markers inside User-Agent headers.
+
+  - id: crlf-x-forwarded-host
+    name: Encoded CRLF sequence in X-Forwarded-Host header
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/info
+      headers:
+        X-Forwarded-Host: "example.com%0d%0aX-Injected:%201"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, header]
+    notes: Validates detection of percent-encoded CRLF inside proxy forwarding headers.
+
+  - id: crlf-form-body-header-split
+    name: Encoded CRLF inside URL-encoded form POST body
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: POST
+      path: /api/contact
+      contentType: application/x-www-form-urlencoded
+      body: "email=user%40example.com%0d%0aBcc%3A%20audit%40example.invalid"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, body, form, smtp]
+    notes: Validates detection of CRLF header injection targeting email/form handlers.
+
+  - id: crlf-json-nested-header-val
+    name: Encoded CRLF inside nested JSON metadata value
+    category: crlf-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: POST
+      path: /api/webhooks
+      contentType: application/json
+      body: '{"meta":{"customHeader":"ok\r\nX-Forged: 1"}}'
+    variationTarget:
+      location: json-field
+      key: meta.customHeader
+    tags: [crlf, body, json, nested]
+    notes: Validates detection of embedded CRLF header-splitting sequences inside nested JSON values.

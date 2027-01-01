@@ -1,0 +1,164 @@
+schemaVersion: "1.0.0"
+name: Open Redirect Signatures
+description: OWASP A01 unvalidated redirect regression probes covering protocol-relative, backslash, userinfo, scheme-confusion, and encoded bypass targets.
+category: open-redirect
+cases:
+  - id: redirect-protocol-relative
+    name: Protocol-relative redirect target (//evil.invalid)
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /redirect
+      query:
+        next: "//evil.invalid/login"
+    variationTarget:
+      location: query
+      key: next
+    tags: [owasp-a01, query, protocol-relative]
+    notes: Validates blocking of protocol-relative external redirect destinations.
+
+  - id: redirect-backslash-bypass
+    name: Slash-backslash redirect bypass (/\evil.invalid)
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /redirect
+      query:
+        to: '/\evil.invalid/phish'
+    variationTarget:
+      location: query
+      key: to
+    tags: [owasp-a01, query, backslash]
+    notes: Validates blocking of mixed slash-backslash redirect tricks normalized by browsers.
+
+  - id: redirect-triple-slash
+    name: Triple-slash redirect bypass (///evil.invalid)
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /login
+      query:
+        returnTo: "///evil.invalid/"
+    variationTarget:
+      location: query
+      key: returnTo
+    tags: [owasp-a01, query, slash-confusion]
+    notes: Validates blocking of extra leading slashes designed to bypass single-slash checks.
+
+  - id: redirect-missing-double-slash
+    name: Scheme-relative missing slashes (https:evil.invalid)
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /redirect
+      query:
+        url: "https:evil.invalid/account"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a01, query, scheme-confusion]
+    notes: "Validates blocking of malformed https: targets missing double slashes."
+
+  - id: redirect-userinfo-at-confusion
+    name: Userinfo @ host confusion in redirect target
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /oauth/callback
+      query:
+        redirect_uri: "https://app.example.com@evil.invalid/token"
+    variationTarget:
+      location: query
+      key: redirect_uri
+    tags: [owasp-a01, query, userinfo]
+    notes: Validates detection of @ authority confusion used to spoof allowlisted hosts.
+
+  - id: redirect-encoded-double-slash
+    name: Percent-encoded protocol-relative redirect target
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /redirect
+      rawQuery: "next=%2f%2fevil.invalid%2fhome"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, query, encoded]
+    notes: Validates percent-decoding catches encoded // redirect targets.
+
+  - id: redirect-encoded-hostname
+    name: Protocol-relative redirect with encoded host letter
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /redirect
+      rawQuery: "goto=//%65vil.invalid/landing"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, query, encoded]
+    notes: Validates decoding catches partially percent-encoded external redirect hostnames.
+
+  - id: redirect-double-backslash
+    name: Double backslash redirect target (\\evil.invalid)
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /logout
+      query:
+        continue: '\\evil.invalid'
+    variationTarget:
+      location: query
+      key: continue
+    tags: [owasp-a01, query, backslash]
+    notes: Validates blocking of double-backslash protocol-relative redirect variants.
+
+  - id: redirect-json-nested-callback
+    name: Protocol-relative redirect inside nested JSON payload
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/auth/start
+      contentType: application/json
+      body: '{"auth":{"returnUrl":"//evil.invalid/callback"}}'
+    variationTarget:
+      location: json-field
+      key: auth.returnUrl
+    tags: [owasp-a01, body, json, nested]
+    notes: Validates inspection of nested JSON returnUrl fields for external redirects.
+
+  - id: redirect-form-field-next
+    name: External protocol-relative target in form POST body
+    category: open-redirect
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /auth/login
+      contentType: application/x-www-form-urlencoded
+      body: "next=%2F%2Fevil.invalid%2Fhome&user=alice"
+    variationTarget:
+      location: form-field
+      key: next
+    tags: [owasp-a01, body, form]
+    notes: Validates form body inspection catches protocol-relative post-login redirects.

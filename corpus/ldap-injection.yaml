@@ -1,0 +1,167 @@
+schemaVersion: "1.0.0"
+name: LDAP Injection Signatures
+description: Non-destructive OWASP A03 LDAP filter injection probes covering wildcard auth bypass, boolean predicates, null bytes, and nested inputs.
+category: ldap-injection
+cases:
+  - id: ldap-wildcard-auth-bypass
+    name: LDAP wildcard OR auth bypass in username
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/directory
+      query:
+        user: "admin)(|(uid=*))"
+    variationTarget:
+      location: query
+      key: user
+    tags: [owasp-a03, query, wildcard]
+    notes: Validates detection of closing parenthesis and wildcard OR LDAP filter bypass.
+
+  - id: ldap-star-paren-wildcard
+    name: Classic *)(uid=*)) LDAP filter injection
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/directory
+      query:
+        filter: "*)(uid=*))(|(uid=*"
+    variationTarget:
+      location: query
+      key: filter
+    tags: [owasp-a03, query, tautology]
+    notes: Validates blocking of classic LDAP tautology filter injection strings.
+
+  - id: ldap-objectclass-wildcard
+    name: LDAP objectClass wildcard enumeration
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/users/search
+      query:
+        q: "*)(objectClass=*"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, enumeration]
+    notes: Validates blocking of objectClass wildcard filters used to enumerate directories.
+
+  - id: ldap-password-wildcard-blind
+    name: Blind LDAP userPassword wildcard extraction
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/auth/lookup
+      query:
+        uid: "alice)(userPassword=a*"
+    variationTarget:
+      location: query
+      key: uid
+    tags: [owasp-a03, query, blind]
+    notes: Validates blocking of LDAP filter injection targeting sensitive userPassword attributes.
+
+  - id: ldap-and-true-predicate
+    name: LDAP AND predicate injection (&(uid=admin))
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/directory
+      query:
+        cn: "test)(&(objectClass=person)"
+    variationTarget:
+      location: query
+      key: cn
+    tags: [owasp-a03, query, predicate]
+    notes: Validates detection of injected LDAP logical AND filter expressions.
+
+  - id: ldap-not-filter-bypass
+    name: LDAP negation filter injection (!(...))
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/directory
+      query:
+        mail: "x)(!(uid=none))"
+    variationTarget:
+      location: query
+      key: mail
+    tags: [owasp-a03, query, negation]
+    notes: Validates detection of injected LDAP logical NOT filter operators.
+
+  - id: ldap-cn-admin-dn
+    name: LDAP distinguished name manipulation (cn=admin)
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/groups
+      query:
+        dn: "*)(cn=admin)(|(cn=*"
+    variationTarget:
+      location: query
+      key: dn
+    tags: [owasp-a03, query, dn]
+    notes: Validates blocking of LDAP distinguished name filter breakout attempts.
+
+  - id: ldap-form-login-bypass
+    name: LDAP wildcard bypass inside form login POST body
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/login/ldap
+      contentType: application/x-www-form-urlencoded
+      body: "username=*%29%28%7C%28password%3D*%29%29&password=x"
+    variationTarget:
+      location: form-field
+      key: username
+    tags: [owasp-a03, body, form, wildcard]
+    notes: Validates URL-encoded form body inspection catches LDAP auth bypass filters.
+
+  - id: ldap-json-nested-search
+    name: LDAP filter injection inside nested JSON query object
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/ldap/query
+      contentType: application/json
+      body: '{"directory":{"account":"bob)(|(uid=*))"}}'
+    variationTarget:
+      location: json-field
+      key: directory.account
+    tags: [owasp-a03, body, json, nested]
+    notes: Validates WAF inspects nested JSON fields for LDAP filter metacharacter sequences.
+
+  - id: ldap-cookie-header-filter
+    name: LDAP filter injection inside Cookie header
+    category: ldap-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/directory
+      headers:
+        Cookie: "dir_user=admin)(objectClass=*"
+    variationTarget:
+      location: header
+      key: Cookie
+    variations:
+      enabled: true
+      exclude: [html-entity-hex, unicode-zero-width]
+    tags: [owasp-a03, header, cookie]
+    notes: Validates inspection of Cookie values for injected LDAP search filters.

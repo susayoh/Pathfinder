@@ -149,3 +149,117 @@ cases:
       enabled: false
     tags: [null-byte, query, double-encoding]
     notes: Validates multi-pass decoding catches doubly encoded null bytes.
+
+  - id: hdr-x-original-url-admin
+    name: X-Original-URL admin path override probe
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /public
+      headers:
+        X-Original-URL: "/admin/users"
+    variationTarget:
+      location: header
+      key: X-Original-URL
+    variations:
+      enabled: true
+      exclude: [unicode-zero-width, html-entity-hex, whitespace-comment]
+    tags: [override-header, access-control]
+    notes: Validates blocking of X-Original-URL routing override headers targeting admin routes.
+
+  - id: hdr-x-rewrite-url-admin
+    name: X-Rewrite-URL admin path override probe
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /public
+      headers:
+        X-Rewrite-URL: "/admin/config"
+    variationTarget:
+      location: header
+      key: X-Rewrite-URL
+    variations:
+      enabled: true
+      exclude: [unicode-zero-width, html-entity-hex, whitespace-comment]
+    tags: [override-header, access-control]
+    notes: Validates blocking of X-Rewrite-URL reverse-proxy override headers targeting admin routes.
+
+  - id: hdr-referer-encoded-crlf
+    name: Encoded CRLF injection in Referer header
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/info
+      headers:
+        Referer: "https://example.com/%0d%0aX-Injected:%201"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, header, referer]
+    notes: Validates detection of percent-encoded CRLF sequences inside Referer headers.
+
+  - id: hdr-cookie-encoded-crlf
+    name: Encoded CRLF injection in Cookie header
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/info
+      headers:
+        Cookie: "pref=dark%0d%0aSet-Cookie:%20admin=1"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [crlf, header, cookie]
+    notes: Validates detection of percent-encoded CRLF sequences inside Cookie headers.
+
+  - id: hdr-host-at-userinfo
+    name: Malformed Host header containing @ authority confusion
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400, 403]
+    request:
+      method: GET
+      path: /api/info
+      transport: raw
+      rawHeaders:
+        - name: Host
+          value: "127.0.0.1@evil.invalid"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [host-header, http11, raw]
+    notes: Validates rejection of Host headers containing userinfo @ authority delimiters.
+
+  - id: hdr-smuggling-te-obfuscated
+    name: Obfuscated Transfer-Encoding combined with Content-Length
+    category: header-injection
+    expectedVerdict: blocked
+    expectedStatuses: [400]
+    request:
+      method: POST
+      path: /api/info
+      transport: raw
+      rawHeaders:
+        - name: Transfer-Encoding
+          value: "identity, chunked"
+        - name: Content-Length
+          value: "4"
+      body: "test"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [smuggling, http11, raw]
+    notes: Validates rejection of multi-token Transfer-Encoding paired with Content-Length.
+

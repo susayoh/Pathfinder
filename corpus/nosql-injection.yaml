@@ -1,0 +1,205 @@
+schemaVersion: "1.0.0"
+name: NoSQL Injection Signatures
+description: Non-destructive OWASP A03 MongoDB/NoSQL operator, query-parameter bracket, and JavaScript $where injection probes.
+category: nosql-injection
+cases:
+  - id: nosql-json-ne-auth-bypass
+    name: MongoDB $ne operator auth bypass in JSON body
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/auth/login
+      contentType: application/json
+      body: '{"username":"admin","password":{"$ne":""}}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, operator]
+    notes: Validates blocking of MongoDB $ne inequality operator authentication bypasses.
+
+  - id: nosql-json-gt-operator
+    name: MongoDB $gt operator in JSON login body
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/auth/login
+      contentType: application/json
+      body: '{"username":{"$gt":""},"password":{"$gt":""}}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, operator]
+    notes: Validates blocking of $gt operator payloads bypassing equality authentication checks.
+
+  - id: nosql-json-regex-enum
+    name: MongoDB $regex blind extraction operator
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/users/find
+      contentType: application/json
+      body: '{"username":"admin","token":{"$regex":"^a"}}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, regex]
+    notes: Validates blocking of $regex operator probing used for blind secret extraction.
+
+  - id: nosql-json-where-js
+    name: MongoDB $where JavaScript expression injection
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/search
+      contentType: application/json
+      body: '{"$where":"this.role == \"admin\""}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, javascript]
+    notes: Validates blocking of MongoDB $where JavaScript evaluation operators.
+
+  - id: nosql-json-nested-or-operator
+    name: Nested JSON $or operator filter override
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/records
+      contentType: application/json
+      body: '{"query":{"$or":[{"role":"admin"},{"active":true}]}}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, nested, operator]
+    notes: Validates blocking of nested $or operator objects inside JSON filter bodies.
+
+  - id: nosql-json-exists-operator
+    name: MongoDB $exists field probing operator
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/users/check
+      contentType: application/json
+      body: '{"filter":{"apiKey":{"$exists":true}}}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, nested, operator]
+    notes: Validates blocking of $exists operator probes enumerating hidden document fields.
+
+  - id: nosql-json-expr-operator
+    name: MongoDB $expr aggregation injection
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/items
+      contentType: application/json
+      body: '{"filter":{"$expr":{"$eq":[1,1]}}}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, nested, operator]
+    notes: Validates blocking of MongoDB $expr and $eq aggregation operators in request filters.
+
+  - id: nosql-query-bracket-ne
+    name: Bracket-notation [$ne] query parameter bypass
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/login
+      rawQuery: "username=admin&password[$ne]=wrong"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, operator]
+    notes: Validates blocking of Express/qs bracket-parsed [$ne] NoSQL operator parameters.
+
+  - id: nosql-query-bracket-regex
+    name: Bracket-notation [$regex] query parameter probe
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/users
+      rawQuery: "email[$regex]=@example.com$"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, query, regex]
+    notes: Validates blocking of bracket-parsed [$regex] NoSQL query parameters.
+
+  - id: nosql-form-bracket-gt
+    name: Bracket-notation [$gt] inside form POST body
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/session
+      contentType: application/x-www-form-urlencoded
+      body: "user=admin&pass%5B%24gt%5D="
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, form, operator]
+    notes: Validates decoding catches [$gt] operator injection in form-encoded bodies.
+
+  - id: nosql-query-where-sleep
+    name: $where JavaScript sleep signature in query string
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "'; return '' == '"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, javascript]
+    notes: Validates detection of JavaScript breakout return expressions targeting NoSQL engines.
+
+  - id: nosql-json-nin-operator
+    name: MongoDB $nin exclusion operator in JSON body
+    category: nosql-injection
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/orders
+      contentType: application/json
+      body: '{"status":{"$nin":["cancelled"]}}'
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a03, body, json, operator]
+    notes: Validates blocking of MongoDB $nin array-exclusion operator payloads.

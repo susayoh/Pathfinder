@@ -10,15 +10,21 @@
 
 ## Features
 
-- **Organized Test Corpus (`corpus/`)** — Zod-validated JSON and YAML suites covering seven OWASP-style rule categories plus a 50-case clean-traffic corpus:
-  - `sqli` — SQL injection (tautologies, UNION SELECT, inline comments, double-encoded, base64, stacked, time-based, metadata, error-based, JSON/form bodies)
-  - `xss` — Cross-site scripting (script tags, event handlers, HTML entities, executable URI schemes, DOM sinks, base64, fullwidth Unicode)
-  - `path-traversal` — Relative POSIX/Windows traversal, doubled dots, OS file references, null bytes, overlong UTF-8
-  - `command-injection` — Shell separators, subshell/backticks, binary paths, `${IFS}`, PowerShell encoded flag marker
-  - `ssrf` — Cloud metadata endpoints, loopback/decimal/hex IPv4, userinfo confusion, disallowed URI schemes, `X-Forwarded-Host`
-  - `header-injection` — CRLF/LF injection, double-encoded headers, RFC 9112 smuggling conflicts (`TE`+`CL`, duplicate `Content-Length`, duplicate `Host`) via raw TCP transport
-  - `sensitive-file-probes` — Exposure probes (`/.env`, `/.git/config`, `/wp-admin`, `/phpmyadmin`, etc.) and scanner User-Agents
-  - `clean` — Legitimate searches (including SQL-adjacent prose & apostrophes), form submissions, multilingual Unicode & emoji, code snippets (TypeScript, Python, CSS, Go, JSON, Rust, SQL docs), math expressions, JWT/base64 cursors, static assets
+- **Organized Test Corpus (`corpus/`)** — Zod-validated JSON and YAML suites (330 cases total: 210 attack + 120 clean across 14 categories), covering 13 OWASP-style rule categories plus a 120-case clean-traffic corpus across diverse injection points (query, path, form, JSON, nested JSON, `Cookie`, `Referer`, `User-Agent`, `X-Forwarded-Host`, `X-Original-URL`, `X-Rewrite-URL`):
+  - `sqli` (28) — SQL injection (tautologies, UNION/UNION ALL SELECT, inline comments, double-encoded, base64, stacked, `SLEEP`/`pg_sleep`/`WAITFOR DELAY`/`BENCHMARK`, `HAVING`, `CASE WHEN`, `ORDER BY`, subquery, `CHAR()`, JSON/nested JSON/form/`Cookie`/`Referer`/`User-Agent`)
+  - `xss` (24) — Cross-site scripting (script tags, mixed-case, event handlers, `<details ontoggle>`, `<object>`, `<embed>`, MathML mXSS, HTML entities, `javascript:`/`vbscript:`/`data:text/html`, DOM sinks, base64, fullwidth Unicode, JSON/nested JSON/form/`Cookie`/`Referer`)
+  - `path-traversal` (20) — Relative POSIX/Windows traversal, doubled dots, percent-encoded, `..;/` matrix params, `php://filter`, `WEB-INF/web.xml`, OS file references, null bytes, overlong UTF-8, nested JSON/form/`Cookie`/`Referer`
+  - `command-injection` (20) — Shell separators (`;`, `|`, `&&`, `||`, `&`, `%0a`), subshell/backticks, binary paths, `${IFS}`, PowerShell encoded flag, `cmd.exe`, netcat, Shellshock header, nested JSON/form/`User-Agent`
+  - `ssrf` (20) — Cloud metadata endpoints, loopback/IPv6/unspecified/decimal/octal/hex/RFC1918 IPs, userinfo confusion, disallowed URI schemes (`file://`, `gopher://`, `dict://`, `ftp://`), nested JSON, `X-Forwarded-Host`, `Referer`
+  - `header-injection` (14) — CRLF/LF injection, double-encoded headers, `X-Original-URL`/`X-Rewrite-URL` overrides, `Referer`/`Cookie` CRLF, malformed `Host`, RFC 9112 smuggling conflicts (`TE`+`CL`, duplicate `Content-Length`, duplicate `Host`) via raw TCP transport
+  - `sensitive-file-probes` (22) — Exposure probes (`/.env`, `/.env.production`, `/.git/config`, `/.git/HEAD`, `/.aws/credentials`, `/id_rsa`, `/docker-compose.yml`, `/wp-admin`, `/wp-config.php`, `/phpmyadmin`, `/actuator/env`, `/.svn/entries`, `/.htaccess`, `/.htpasswd`, `/.DS_Store`, etc.) and scanner User-Agents (`sqlmap`, `nikto`, `nuclei`, `gobuster`)
+  - `open-redirect` (10) — Protocol-relative, slash/backslash bypasses, missing double slashes, userinfo confusion, percent-encoded redirects, nested JSON/form
+  - `crlf-injection` (10) — Response-splitting, `Set-Cookie`/`Location`/`Content-Length` framing splits, bare CR, uppercase hex, path/header/form/nested JSON
+  - `xxe` (10) — `DOCTYPE SYSTEM`/`PUBLIC`, external parameter entities, Billion Laughs signature, XInclude, `expect://`, SVG XML, query/form/nested JSON
+  - `ldap-injection` (10) — Wildcard OR auth bypass, tautologies, `objectClass`/`userPassword` probes, AND/NOT/DN manipulation, form/nested JSON/`Cookie`
+  - `nosql-injection` (12) — MongoDB `$ne`/`$gt`/`$regex`/`$where`/`$or`/`$exists`/`$expr`/`$eq`/`$nin` operators, bracket-notation query/form params, JS breakout
+  - `ssti` (10) — Jinja2/Twig `{{7*7}}`, `config.items()`, Python `__mro__`, `${7*7}` EL, ERB `<%= 7*7 %>`, Freemarker `#assign`, Velocity `#set`, Thymeleaf preprocessor, nested JSON/`Referer`
+  - `clean` (120) — Legitimate-but-tricky traffic: SQL-keyword prose, apostrophes in names, multi-language code snippets, math/LaTeX, URLs with query strings, JSON with nested quotes, markdown, emoji sequences, RTL text (Arabic/Hebrew/Persian), long inputs, brackets/braces/pipes, search operators, legitimate file paths, emails, UUIDs, hashes, base64/JWT blobs, static assets
 - **Composable Input Variation Generator** — Transforms each targeted input surface using single/double URL encoding, alternating case, tab/SQL-comment whitespace alternatives, Unicode fullwidth (NFKC), zero-width character insertion, HTML hex entities, and custom `+`-composed pipelines (e.g. `case-toggle+url-encode`). Deduplicates identical wire requests and protects unrelated fields.
 - **Retry-with-Transforms (Opt-In)** — When enabled with `--retry-with-transforms`, any case returning an unexpected verdict (miss or false positive) is automatically retried with deduplicated transform chains of increasing length up to `--retry-budget` (default `20`), respecting rate limits, stopping immediately with backoff on HTTP `429`/ban signals, and highlighting chains that flipped the verdict in JSON/Markdown reports.
 - **Response Comparison & Analysis (Opt-In)** — When enabled with `--analyze`, collects clean per-route baselines and enriches JSON/Markdown reports with pure response diffs (status, headers, body length delta, token-level Jaccard similarity, marker changes), statistical timing anomaly verdicts (median, p95, stdDev, sigma threshold), data-driven error-signature matching (`data/error-signatures.yaml`: database errors, stack traces, template errors, framework debug pages), and raw/encoded input reflection context classification.
@@ -54,8 +60,8 @@ flowchart LR
 npm install
 npm run build
 
-# Validate the corpus files
-node dist/cli.js validate --corpus corpus
+# Validate the corpus files (counts per category, injection points, duplicate check)
+node dist/cli.js validate --corpus corpus --fail-on-duplicates
 
 # Run the built-in mock-WAF self-test
 node dist/cli.js selftest

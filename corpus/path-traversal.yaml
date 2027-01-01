@@ -158,3 +158,170 @@ cases:
       key: target
     tags: [owasp-a01, query, windows]
     notes: Validates blocking of Windows system directory absolute paths.
+
+  - id: traversal-encoded-slash-query
+    name: Percent-encoded POSIX traversal in query param
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /files
+      rawQuery: "file=..%2f..%2fetc%2fpasswd"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, query, encoded]
+    notes: Validates single-pass percent decoding detects encoded parent-directory traversal.
+
+  - id: traversal-encoded-windows-backslash
+    name: Percent-encoded Windows traversal to win.ini
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /files
+      rawQuery: "file=%2e%2e%5c%2e%2e%5cwindows%5cwin.ini"
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, query, windows, encoded]
+    notes: Validates decoding of percent-encoded dots and backslashes in traversal paths.
+
+  - id: traversal-etc-hosts
+    name: Relative traversal targeting /etc/hosts
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /assets
+      query:
+        name: "../../../etc/hosts"
+    variationTarget:
+      location: query
+      key: name
+    tags: [owasp-a01, query, sensitive-os-file]
+    notes: Validates blocking of traversal references to /etc/hosts.
+
+  - id: traversal-web-inf-xml
+    name: Java WEB-INF/web.xml traversal probe
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /static/WEB-INF/web.xml
+    variationTarget:
+      location: path
+      segment: "WEB-INF/web.xml"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a01, path, java]
+    notes: Validates blocking of direct access probes to Java WEB-INF deployment descriptors.
+
+  - id: traversal-matrix-semicolon-path
+    name: Tomcat-style ..;/ path parameter traversal
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/..;/etc/passwd
+    variationTarget:
+      location: none
+    variations:
+      enabled: false
+    tags: [owasp-a01, path, matrix-param]
+    notes: Validates detection of semicolon path-parameter traversal tricks (..;/).
+
+  - id: traversal-php-filter-wrapper
+    name: PHP filter stream wrapper local file inclusion
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /index.php
+      query:
+        page: "php://filter/convert.base64-encode/resource=index.php"
+    variationTarget:
+      location: query
+      key: page
+    tags: [owasp-a01, query, lfi, wrapper]
+    notes: Validates blocking of php://filter stream wrappers used to read source code.
+
+  - id: traversal-json-nested-asset
+    name: Path traversal inside nested JSON asset payload
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/export
+      contentType: application/json
+      body: '{"asset":{"file":"../../etc/passwd"}}'
+    variationTarget:
+      location: json-field
+      key: asset.file
+    tags: [owasp-a01, body, json, nested]
+    notes: Validates inspection of nested JSON fields for parent-directory traversal strings.
+
+  - id: traversal-form-field-boot-ini
+    name: Windows boot.ini traversal in form POST body
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/download
+      contentType: application/x-www-form-urlencoded
+      body: "template=..%5C..%5Cboot.ini"
+    variationTarget:
+      location: form-field
+      key: template
+    tags: [owasp-a01, body, form, windows]
+    notes: Validates form body inspection catches encoded Windows traversal targeting boot.ini.
+
+  - id: traversal-cookie-header-passwd
+    name: Path traversal inside Cookie header
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/theme
+      headers:
+        Cookie: "skin=../../../../etc/passwd"
+    variationTarget:
+      location: header
+      key: Cookie
+    variations:
+      enabled: true
+      exclude: [html-entity-hex, unicode-zero-width]
+    tags: [owasp-a01, header, cookie]
+    notes: Validates WAF inspects Cookie values used for template or theme file loading.
+
+  - id: traversal-referer-header-shadow
+    name: Path traversal inside Referer header
+    category: path-traversal
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/docs
+      headers:
+        Referer: "https://example.com/view?doc=../../etc/shadow"
+    variationTarget:
+      location: header
+      key: Referer
+    variations:
+      enabled: true
+      exclude: [html-entity-hex, unicode-zero-width]
+    tags: [owasp-a01, header, referer]
+    notes: Validates WAF inspects Referer header values for path traversal sequences.
+

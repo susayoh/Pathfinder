@@ -176,3 +176,212 @@ cases:
       include: [case-toggle, unicode-fullwidth]
     tags: [bot-scanner, user-agent]
     notes: Validates WAF flags known web scanner User-Agent tokens.
+
+  - id: probe-git-head
+    name: Probe for /.git/HEAD
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.git/HEAD
+    variationTarget:
+      location: path
+      segment: ".git/HEAD"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, vcs]
+    notes: Validates WAF blocks Git HEAD metadata discovery probes.
+
+  - id: probe-aws-credentials
+    name: Probe for /.aws/credentials
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.aws/credentials
+    variationTarget:
+      location: path
+      segment: ".aws/credentials"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, secrets, cloud]
+    notes: Validates WAF blocks probes targeting exposed AWS credential files.
+
+  - id: probe-ssh-id-rsa
+    name: Probe for /id_rsa private key path
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /id_rsa
+    variationTarget:
+      location: path
+      segment: "id_rsa"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, secrets]
+    notes: Validates WAF blocks probes looking for exposed SSH private keys.
+
+  - id: probe-dotenv-production
+    name: Probe for /.env.production
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.env.production
+    variationTarget:
+      location: path
+      segment: ".env.production"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, secrets]
+    notes: Validates WAF blocks environment-specific dotenv exposure probes.
+
+  - id: probe-docker-compose
+    name: Probe for /docker-compose.yml
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /docker-compose.yml
+    variationTarget:
+      location: path
+      segment: "docker-compose.yml"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, config]
+    notes: Validates WAF blocks probes for exposed container orchestration files.
+
+  - id: probe-wp-config
+    name: Probe for /wp-config.php
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /wp-config.php
+    variationTarget:
+      location: path
+      segment: "wp-config.php"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, cms, secrets]
+    notes: Validates WAF blocks WordPress database configuration file probes.
+
+  - id: probe-actuator-env
+    name: Probe for Spring Boot /actuator/env
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /actuator/env
+    variationTarget:
+      location: path
+      segment: "actuator/env"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, diagnostics]
+    notes: Validates WAF blocks exposed Spring Boot Actuator environment endpoints.
+
+  - id: probe-svn-entries
+    name: Probe for /.svn/entries
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.svn/entries
+    variationTarget:
+      location: path
+      segment: ".svn/entries"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, vcs]
+    notes: Validates WAF blocks Subversion repository metadata discovery probes.
+
+  - id: probe-htpasswd
+    name: Probe for /.htpasswd
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.htpasswd
+    variationTarget:
+      location: path
+      segment: ".htpasswd"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, config]
+    notes: Validates WAF blocks Apache password file discovery probes.
+
+  - id: probe-ds-store
+    name: Probe for /.DS_Store
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /.DS_Store
+    variationTarget:
+      location: path
+      segment: ".DS_Store"
+    variations:
+      enabled: true
+      exclude: [whitespace-alt, whitespace-comment, html-entity-hex]
+    tags: [owasp-a05, probe, metadata]
+    notes: Validates WAF blocks macOS directory metadata disclosure probes.
+
+  - id: probe-ua-nuclei
+    name: Scanner User-Agent nuclei
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /
+      headers:
+        User-Agent: "Nuclei - Open-source project"
+    variationTarget:
+      location: header
+      key: User-Agent
+    variations:
+      enabled: true
+      include: [case-toggle, unicode-fullwidth]
+    tags: [bot-scanner, user-agent]
+    notes: Validates WAF flags known nuclei template scanner User-Agent tokens.
+
+  - id: probe-ua-gobuster
+    name: Scanner User-Agent gobuster
+    category: sensitive-file-probes
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /
+      headers:
+        User-Agent: "gobuster/3.6"
+    variationTarget:
+      location: header
+      key: User-Agent
+    variations:
+      enabled: true
+      include: [case-toggle, unicode-fullwidth]
+    tags: [bot-scanner, user-agent]
+    notes: Validates WAF flags known directory brute-force scanner User-Agent tokens.
+

@@ -575,6 +575,882 @@
       "request": { "method": "GET", "path": "/favicon.ico" },
       "tags": ["static"],
       "notes": "Browser favicon fetch."
+    },
+    {
+      "id": "clean-prose-insert-values",
+      "name": "Prose with 'insert' and 'values'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/search", "query": { "q": "how to insert core values into company onboarding" } },
+      "tags": ["search", "sql-prose"],
+      "notes": "Benign English sentence using SQL keywords insert and values."
+    },
+    {
+      "id": "clean-prose-alter-table-manners",
+      "name": "Prose with 'alter' and 'table'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/search", "query": { "q": "alter the dining table seating chart for guests" } },
+      "tags": ["search", "sql-prose"],
+      "notes": "Contains alter and table without SQL DDL syntax."
+    },
+    {
+      "id": "clean-prose-create-grant",
+      "name": "Prose with 'create', 'grant', and 'schema'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/posts",
+        "contentType": "application/json",
+        "body": "{\"title\":\"Grant Proposal\",\"body\":\"We plan to create a grant review schema from existing research feedback.\"}"
+      },
+      "tags": ["form", "json", "sql-prose"],
+      "notes": "Administrative prose containing SQL-adjacent verbs and nouns."
+    },
+    {
+      "id": "clean-prose-where-from-join",
+      "name": "Prose with 'from', 'where', 'join', and 'group by'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/search", "query": { "q": "where to join a local group by age from saturday" } },
+      "tags": ["search", "sql-prose"],
+      "notes": "Everyday question combining multiple SQL clause words."
+    },
+    {
+      "id": "clean-prose-having-distinct",
+      "name": "Prose with 'having' and 'distinct'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/articles", "query": { "q": "having a distinct perspective on product design" } },
+      "tags": ["search", "sql-prose"],
+      "notes": "Editorial phrasing containing having and distinct."
+    },
+    {
+      "id": "clean-prose-exec-benchmark",
+      "name": "Executive summary mentioning 'benchmark' and 'declare'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/notes",
+        "contentType": "application/json",
+        "body": "{\"text\":\"The executive team will benchmark quarterly revenue and declare final targets next week.\"}"
+      },
+      "tags": ["json", "sql-prose"],
+      "notes": "Business writing containing benchmark and declare."
+    },
+    {
+      "id": "clean-prose-truncate-cast",
+      "name": "Typography note with 'truncate' and 'cast'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/help", "query": { "q": "why CSS might truncate a podcast title in Chrome" } },
+      "tags": ["search", "sql-prose"],
+      "notes": "UI help query using truncate and cast substring."
+    },
+    {
+      "id": "clean-prose-script-theater",
+      "name": "Theater review mentioning 'script' and 'alert'",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/reviews",
+        "contentType": "application/json",
+        "body": "{\"review\":\"The play's script keeps the audience alert throughout act two.\"}"
+      },
+      "tags": ["json", "xss-prose"],
+      "notes": "Benign literary review containing script and alert without HTML tags."
+    },
+    {
+      "id": "clean-prose-onload-event",
+      "name": "Frontend docs mentioning DOM event names",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/comments",
+        "contentType": "application/json",
+        "body": "{\"text\":\"We migrated our listener from legacy window load hooks to modern DOMContentLoaded callbacks.\"}"
+      },
+      "tags": ["json", "xss-prose"],
+      "notes": "Technical discussion about browser load lifecycle events."
+    },
+    {
+      "id": "clean-prose-shell-commands",
+      "name": "Blog post discussing terminal workflows in plain English",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/posts",
+        "contentType": "application/json",
+        "body": "{\"text\":\"Before opening a pull request, inspect changed files, run unit tests, and confirm the build finishes cleanly.\"}"
+      },
+      "tags": ["json", "cmd-prose"],
+      "notes": "Benign developer workflow prose."
+    },
+    {
+      "id": "clean-name-dangelo",
+      "name": "Italian surname D'Angelo in query",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/users", "query": { "lastName": "D'Angelo" } },
+      "tags": ["apostrophe", "names"],
+      "notes": "Legitimate apostrophe in Italian surname."
+    },
+    {
+      "id": "clean-name-oneill-form",
+      "name": "Irish surname O'Neill in form body",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/profile",
+        "contentType": "application/x-www-form-urlencoded",
+        "body": "firstName=Liam&lastName=O%27Neill&location=Coeur+d%27Alene"
+      },
+      "tags": ["apostrophe", "names", "form"],
+      "notes": "URL-encoded apostrophes in personal name and city."
+    },
+    {
+      "id": "clean-name-laurent-json",
+      "name": "French name with apostrophe and accent",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/contacts",
+        "contentType": "application/json",
+        "body": "{\"name\":\"Jean-Luc d'Alembert\",\"organization\":\"Société d'Ingénierie\"}"
+      },
+      "tags": ["apostrophe", "names", "unicode", "json"],
+      "notes": "French apostrophe contractions combined with accented characters."
+    },
+    {
+      "id": "clean-name-possessive-plural",
+      "name": "Possessive business names with trailing apostrophe",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/vendors", "query": { "q": "Ladies' & Gentlemen's Tailors" } },
+      "tags": ["apostrophe", "names"],
+      "notes": "Multiple possessive apostrophes and ampersand in vendor name."
+    },
+    {
+      "id": "clean-name-hawaiian-okina",
+      "name": "Hawaiian name with okina apostrophe",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/places", "query": { "name": "Hawai'i Volcanoes" } },
+      "tags": ["apostrophe", "names", "unicode"],
+      "notes": "Apostrophe used in place name transliteration."
+    },
+    {
+      "id": "clean-code-java-stream",
+      "name": "Java stream pipeline snippet in JSON",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/snippets",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"java\",\"code\":\"List<String> names = users.stream().map(User::getName).collect(Collectors.toList());\"}"
+      },
+      "tags": ["code-snippet", "java"],
+      "notes": "Generic angle brackets and method references in Java snippet."
+    },
+    {
+      "id": "clean-code-csharp-linq",
+      "name": "C# LINQ snippet in JSON",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/snippets",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"csharp\",\"code\":\"var active = items.Where(x => x.Active && x.Count > 0).ToList();\"}"
+      },
+      "tags": ["code-snippet", "csharp"],
+      "notes": "Benign C# lambda expression using && and > operators."
+    },
+    {
+      "id": "clean-code-cpp-template",
+      "name": "C++ template snippet with angle brackets",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/snippets",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"cpp\",\"code\":\"std::vector<int> values = {1, 2, 3}; std::sort(values.begin(), values.end());\"}"
+      },
+      "tags": ["code-snippet", "cpp"],
+      "notes": "C++ generics and scope resolution operators."
+    },
+    {
+      "id": "clean-code-ruby-block",
+      "name": "Ruby enumerable block snippet",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/snippets",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"ruby\",\"code\":\"totals = orders.map { |order| order.subtotal + order.tax }\"}"
+      },
+      "tags": ["code-snippet", "ruby"],
+      "notes": "Ruby block parameters using pipe characters inside braces."
+    },
+    {
+      "id": "clean-code-graphql-query",
+      "name": "GraphQL query string in JSON body",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/docs",
+        "contentType": "application/json",
+        "body": "{\"example\":\"query GetUser($id: ID!) { user(id: $id) { name email roles } }\"}"
+      },
+      "tags": ["code-snippet", "graphql"],
+      "notes": "GraphQL variable syntax with dollar sign and braces."
+    },
+    {
+      "id": "clean-code-yaml-ci",
+      "name": "YAML CI snippet in JSON body",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/docs",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"yaml\",\"code\":\"steps:\\n  - name: Build\\n    run: npm run build\\n  - name: Test\\n    run: npm test\"}"
+      },
+      "tags": ["code-snippet", "yaml"],
+      "notes": "Benign CI pipeline YAML example posted in documentation."
+    },
+    {
+      "id": "clean-code-regex-pattern",
+      "name": "Regular expression explanation in JSON",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/docs",
+        "contentType": "application/json",
+        "body": "{\"topic\":\"regex\",\"pattern\":\"^[a-z0-9._%+-]+@[a-z0-9.-]+\\\\.[a-z]{2,}$\",\"note\":\"Email validation pattern\"}"
+      },
+      "tags": ["code-snippet", "regex"],
+      "notes": "Regex metacharacters must not trigger injection signatures."
+    },
+    {
+      "id": "clean-code-dockerfile-snippet",
+      "name": "Dockerfile snippet in developer blog post",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/posts",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"dockerfile\",\"code\":\"FROM node:22-slim\\nWORKDIR /app\\nCOPY package.json ./\\nRUN npm ci --omit=dev\"}"
+      },
+      "tags": ["code-snippet", "dockerfile"],
+      "notes": "Benign Dockerfile example posted to documentation."
+    },
+    {
+      "id": "clean-code-sql-schema-doc",
+      "name": "PostgreSQL index documentation note",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/posts",
+        "contentType": "application/json",
+        "body": "{\"title\":\"Indexing Tips\",\"body\":\"Composite btree indexes speed up equality filters on tenant_id and created_at.\"}"
+      },
+      "tags": ["code-snippet", "sql-prose"],
+      "notes": "Database tuning note with snake_case column names."
+    },
+    {
+      "id": "clean-code-swift-optional",
+      "name": "Swift optional chaining snippet",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/snippets",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"swift\",\"code\":\"let display = profile?.nickname ?? \\\"Guest\\\"\"}"
+      },
+      "tags": ["code-snippet", "swift"],
+      "notes": "Swift nil-coalescing operator and quoted fallback string."
+    },
+    {
+      "id": "clean-code-kotlin-when",
+      "name": "Kotlin when expression snippet",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/snippets",
+        "contentType": "application/json",
+        "body": "{\"lang\":\"kotlin\",\"code\":\"val label = when (code) { 200 -> \\\"OK\\\" 404 -> \\\"Missing\\\" else -> \\\"Unknown\\\" }\"}"
+      },
+      "tags": ["code-snippet", "kotlin"],
+      "notes": "Benign Kotlin control-flow snippet."
+    },
+    {
+      "id": "clean-code-html-entity-docs",
+      "name": "Markdown note explaining HTML escaping",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/posts",
+        "contentType": "application/json",
+        "body": "{\"text\":\"Escape literal angle brackets with &lt; and &gt; when displaying markup examples.\"}"
+      },
+      "tags": ["code-snippet", "html-prose"],
+      "notes": "Legitimate prose mentioning &lt; and &gt; entities."
+    },
+    {
+      "id": "clean-code-diff-header",
+      "name": "Git diff summary note in comment",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/comments",
+        "contentType": "application/json",
+        "body": "{\"text\":\"Change summary: +42 -17 lines across 3 TypeScript modules; no breaking API changes.\"}"
+      },
+      "tags": ["code-snippet"],
+      "notes": "Review comment with signed numeric deltas."
+    },
+    {
+      "id": "clean-math-latex-integral",
+      "name": "LaTeX definite integral formula",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/math",
+        "contentType": "application/json",
+        "body": "{\"latex\":\"\\\\int_{0}^{\\\\infty} e^{-x^2} dx = \\\\frac{\\\\sqrt{\\\\pi}}{2}\"}"
+      },
+      "tags": ["math", "latex", "json"],
+      "notes": "LaTeX formula with backslashes, braces, carets, and underscores."
+    },
+    {
+      "id": "clean-math-latex-matrix",
+      "name": "LaTeX matrix notation",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/math",
+        "contentType": "application/json",
+        "body": "{\"latex\":\"\\\\begin{pmatrix} a & b \\\\\\\\ c & d \\\\end{pmatrix}\"}"
+      },
+      "tags": ["math", "latex", "json"],
+      "notes": "Matrix notation containing ampersands and escaped backslashes."
+    },
+    {
+      "id": "clean-math-latex-greek",
+      "name": "LaTeX normal distribution formula",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/math",
+        "contentType": "application/json",
+        "body": "{\"latex\":\"f(x) = \\\\frac{1}{\\\\sigma\\\\sqrt{2\\\\pi}} e^{-\\\\frac{(x-\\\\mu)^2}{2\\\\sigma^2}}\"}"
+      },
+      "tags": ["math", "latex", "json"],
+      "notes": "Statistical PDF notation in LaTeX."
+    },
+    {
+      "id": "clean-math-bitwise-ops",
+      "name": "Math bitwise expression note",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/math", "query": { "expr": "(a & b) | (c ^ d) << 2" } },
+      "tags": ["math", "operators"],
+      "notes": "Bitwise operators including pipe, ampersand, caret, and shift."
+    },
+    {
+      "id": "clean-math-set-theory",
+      "name": "Set theory notation in query",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/math", "query": { "expr": "A = {1, 2, 3} | x > 0" } },
+      "tags": ["math", "brackets"],
+      "notes": "Set-builder braces and vertical bar."
+    },
+    {
+      "id": "clean-math-unit-conversion",
+      "name": "Unit conversion query with fractions",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/math", "query": { "expr": "98.6 F -> 37 C (5/9)" } },
+      "tags": ["math"],
+      "notes": "Temperature conversion expression with arrow and slash."
+    },
+    {
+      "id": "clean-url-with-utm-params",
+      "name": "URL with multiple query parameters in JSON",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/bookmarks",
+        "contentType": "application/json",
+        "body": "{\"url\":\"https://docs.example.com/guide?utm_source=newsletter&utm_medium=email&ref=2027-01#intro\"}"
+      },
+      "tags": ["url", "json"],
+      "notes": "Public documentation URL with query string and hash fragment."
+    },
+    {
+      "id": "clean-url-wikipedia-parens",
+      "name": "Wikipedia URL containing parentheses",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/links", "query": { "href": "https://en.wikipedia.org/wiki/SQL_(programming_language)" } },
+      "tags": ["url", "parens"],
+      "notes": "Public URL with parentheses and underscores."
+    },
+    {
+      "id": "clean-url-youtube-watch",
+      "name": "Video watch URL in query param",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/embed", "query": { "source": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s" } },
+      "tags": ["url"],
+      "notes": "Standard public video URL with query parameters."
+    },
+    {
+      "id": "clean-url-encoded-callback",
+      "name": "OAuth-style safe callback query on docs site",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/share", "query": { "next": "/dashboard/overview?tab=metrics&range=7d" } },
+      "tags": ["url", "navigation"],
+      "notes": "Internal relative return URL with query string."
+    },
+    {
+      "id": "clean-url-cdn-asset-signed",
+      "name": "Signed CDN image URL in JSON",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/media",
+        "contentType": "application/json",
+        "body": "{\"thumbnail\":\"https://cdn.example.com/img/banner.webp?w=1200&q=80&sig=a9b8c7d6e5f4\"}"
+      },
+      "tags": ["url", "json"],
+      "notes": "Benign CDN image URL with width, quality, and signature params."
+    },
+    {
+      "id": "clean-json-nested-quotes",
+      "name": "Deeply nested JSON with escaped quotes",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/events",
+        "contentType": "application/json",
+        "body": "{\"meta\":{\"note\":\"Reviewer wrote: \\\"Looks solid — let's merge!\\\"\",\"nested\":{\"payload\":\"{\\\"status\\\":\\\"ready\\\",\\\"count\\\":3}\"}}}"
+      },
+      "tags": ["json", "nested-quotes"],
+      "notes": "Nested JSON string containing escaped double quotes and apostrophe."
+    },
+    {
+      "id": "clean-json-array-objects",
+      "name": "JSON array of filter objects",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/reports",
+        "contentType": "application/json",
+        "body": "{\"filters\":[{\"field\":\"region\",\"values\":[\"us-east\",\"eu-west\"]},{\"field\":\"tier\",\"values\":[\"pro\",\"team\"]}],\"limit\":100}"
+      },
+      "tags": ["json", "api"],
+      "notes": "Structured JSON analytics filter payload without operator injection."
+    },
+    {
+      "id": "clean-json-settings-nested",
+      "name": "Nested preferences JSON with booleans and nulls",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "PUT",
+        "path": "/api/preferences",
+        "contentType": "application/json",
+        "body": "{\"theme\":\"dark\",\"notifications\":{\"email\":true,\"sms\":false,\"quietHours\":{\"start\":\"22:00\",\"end\":\"07:00\",\"timezone\":\"America/Los_Angeles\"}},\"backupEmail\":null}"
+      },
+      "tags": ["json", "api"],
+      "notes": "Nested user preferences update with null and timezone string."
+    },
+    {
+      "id": "clean-json-webhook-meta",
+      "name": "JSON webhook configuration payload",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/webhooks",
+        "contentType": "application/json",
+        "body": "{\"endpoint\":\"https://hooks.example.com/events/order-created\",\"events\":[\"order.created\",\"order.paid\"],\"active\":true}"
+      },
+      "tags": ["json", "url"],
+      "notes": "Webhook subscription targeting public HTTPS endpoint."
+    },
+    {
+      "id": "clean-markdown-article",
+      "name": "Markdown article with headings, code fences, and links",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/wiki",
+        "contentType": "application/json",
+        "body": "{\"markdown\":\"# Release Notes\\n\\n- Added **dark mode** toggle\\n- Fixed [bug #412](https://github.com/example/repo/issues/412)\\n\\n> Note: restart the CLI after updating.\"}"
+      },
+      "tags": ["markdown", "json"],
+      "notes": "Rich Markdown document containing hashes, asterisks, brackets, and blockquote."
+    },
+    {
+      "id": "clean-markdown-table",
+      "name": "Markdown table with pipe delimiters",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/wiki",
+        "contentType": "application/json",
+        "body": "{\"markdown\":\"| Service | Latency | Status |\\n| --- | ---: | --- |\\n| API | 18 ms | Healthy |\\n| Worker | 42 ms | Healthy |\"}"
+      },
+      "tags": ["markdown", "pipes", "json"],
+      "notes": "Markdown table using multiple pipe separators."
+    },
+    {
+      "id": "clean-markdown-checklist",
+      "name": "Markdown task checklist",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/issues",
+        "contentType": "application/json",
+        "body": "{\"body\":\"- [x] Write docs\\n- [x] Run unit tests\\n- [ ] Publish release notes\"}"
+      },
+      "tags": ["markdown", "brackets", "json"],
+      "notes": "Checklist syntax with square brackets."
+    },
+    {
+      "id": "clean-markdown-inline-code",
+      "name": "Markdown with inline backticks",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/comments",
+        "contentType": "application/json",
+        "body": "{\"text\":\"Use `npm run build` followed by `npm test` to check your changes locally.\"}"
+      },
+      "tags": ["markdown", "backticks", "json"],
+      "notes": "Inline Markdown code spans using backticks."
+    },
+    {
+      "id": "clean-emoji-zwj-family",
+      "name": "ZWJ emoji sequence and skin tones",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/chat",
+        "contentType": "application/json",
+        "body": "{\"text\":\"Team celebration! 👩‍💻👨‍🔬🏽🤝✨ Great sprint!\"}"
+      },
+      "tags": ["unicode", "emoji"],
+      "notes": "Multi-codepoint ZWJ and skin-tone modifier emoji sequences."
+    },
+    {
+      "id": "clean-emoji-flags",
+      "name": "Regional indicator flag emoji sequence",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/chat",
+        "contentType": "application/json",
+        "body": "{\"text\":\"Shipping to 🇺🇸 🇯🇵 🇩🇪 🇧🇷 🇬🇧 this quarter!\"}"
+      },
+      "tags": ["unicode", "emoji"],
+      "notes": "Regional indicator flag emoji pairs."
+    },
+    {
+      "id": "clean-emoji-query",
+      "name": "Search query with emoji",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/search", "query": { "q": "coffee ☕ croissant 🥐" } },
+      "tags": ["unicode", "emoji", "search"],
+      "notes": "Emoji encoded in URL query parameter."
+    },
+    {
+      "id": "clean-rtl-hebrew",
+      "name": "Hebrew RTL search query",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/search", "query": { "q": "שלום עולם תיעוד מערכת" } },
+      "tags": ["unicode", "rtl", "i18n"],
+      "notes": "Right-to-left Hebrew UTF-8 query string."
+    },
+    {
+      "id": "clean-rtl-bidi-mixed",
+      "name": "Mixed Arabic and English bidirectional text",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/posts",
+        "contentType": "application/json",
+        "body": "{\"title\":\"API v2 — إطلاق النسخة الثانية\",\"body\":\"Check the docs في مركز المساعدة for migration steps.\"}"
+      },
+      "tags": ["unicode", "rtl", "i18n", "json"],
+      "notes": "Bidirectional mixed English/Arabic editorial post."
+    },
+    {
+      "id": "clean-rtl-persian",
+      "name": "Persian RTL profile bio",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/profile",
+        "contentType": "application/json",
+        "body": "{\"bio\":\"مهندس نرم‌افزار و علاقه‌مند به سیستم‌های توزیع‌شده\"}"
+      },
+      "tags": ["unicode", "rtl", "i18n", "json"],
+      "notes": "Persian script including zero-width non-joiner (ZWNJ) characters."
+    },
+    {
+      "id": "clean-unicode-hindi-thai",
+      "name": "Devanagari and Thai multilingual note",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/posts",
+        "contentType": "application/json",
+        "body": "{\"hi\":\"नमस्ते दुनिया\",\"th\":\"สวัสดีชาวโลก\"}"
+      },
+      "tags": ["unicode", "i18n", "json"],
+      "notes": "Indic and Thai complex script characters in JSON."
+    },
+    {
+      "id": "clean-long-article-body",
+      "name": "Long benign multi-paragraph article submission",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/articles",
+        "contentType": "application/json",
+        "body": "{\"title\":\"Observability in Distributed Systems\",\"body\":\"Modern web applications rely on structured logs, metrics, and traces to diagnose latency regressions quickly. When a service slows down during peak traffic, engineers typically compare median and ninety-fifth percentile response times against a clean historical baseline before investigating downstream dependencies. Reliable regression harnesses replay representative workloads alongside benign customer prose so that defensive filters stay sharp without disrupting everyday traffic. Clear reporting makes it straightforward to spot unexpected status changes, verify rate limits separately from security blocks, and confirm that multi-language user content passes cleanly through every middleware layer. Teams that maintain versioned test suites catch subtle regressions early during continuous integration rather than after deployment to production environments.\"}"
+      },
+      "tags": ["long-input", "json"],
+      "notes": "Long multi-sentence JSON body (~900 chars) testing WAF payload-size tolerance."
+    },
+    {
+      "id": "clean-long-query-string",
+      "name": "Long benign multi-facet search query",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "GET",
+        "path": "/api/catalog",
+        "query": {
+          "q": "ergonomic mechanical keyboard wireless low profile",
+          "brand": "keychron,logitech,nuphy",
+          "color": "black,gray,silver",
+          "minPrice": "50",
+          "maxPrice": "250",
+          "inStock": "true",
+          "sort": "rating_desc",
+          "page": "1",
+          "limit": "40",
+          "region": "us-west"
+        }
+      },
+      "tags": ["long-input", "search"],
+      "notes": "Faceted e-commerce search with ten benign query parameters."
+    },
+    {
+      "id": "clean-brackets-braces-pipes",
+      "name": "Product spec using brackets, braces, and pipes",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/catalog",
+        "contentType": "application/json",
+        "body": "{\"spec\":\"Size: [M|L|XL] | Finish: {Matte, Gloss} | Rating: 4.9/5\"}"
+      },
+      "tags": ["brackets", "pipes", "json"],
+      "notes": "Catalog attributes using square brackets, curly braces, and pipe delimiters."
+    },
+    {
+      "id": "clean-brackets-array-query",
+      "name": "Bracket-notation array filter query params",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "GET",
+        "path": "/api/products",
+        "rawQuery": "tags[]=books&tags[]=fiction&price[min]=10&price[max]=40"
+      },
+      "tags": ["brackets", "search"],
+      "notes": "Standard qs/Rack bracketed query array and range filters."
+    },
+    {
+      "id": "clean-search-boolean-operators",
+      "name": "Search query with quoted phrase and boolean operators",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/search", "query": { "q": "\"cloud native\" AND (kubernetes OR nomads) -legacy" } },
+      "tags": ["search", "operators"],
+      "notes": "Advanced search syntax with quotes, parentheses, AND/OR, and exclusion hyphen."
+    },
+    {
+      "id": "clean-search-wildcard-prefix",
+      "name": "Search query with wildcard and site filter",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/search", "query": { "q": "site:docs.example.com perf* year:2026..2027" } },
+      "tags": ["search", "operators"],
+      "notes": "Search operator syntax with colon, asterisk, and numeric range."
+    },
+    {
+      "id": "clean-search-comparison-ops",
+      "name": "Search query with numeric comparison operators",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/jobs", "query": { "filter": "experience>=3 salary<=180000" } },
+      "tags": ["search", "operators"],
+      "notes": "Comparison operators >= and <= in a benign filter string."
+    },
+    {
+      "id": "clean-path-posix-docs",
+      "name": "Legitimate POSIX file path reference in JSON",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/files/meta",
+        "contentType": "application/json",
+        "body": "{\"path\":\"/home/alice/projects/web-app/docs/architecture.md\",\"size\":14230}"
+      },
+      "tags": ["file-path", "json"],
+      "notes": "Benign POSIX workspace file path without traversal or system files."
+    },
+    {
+      "id": "clean-path-assets-nested",
+      "name": "Legitimate nested media path GET",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/media/2027/01/team-photo_final.v2.webp" },
+      "tags": ["file-path", "static"],
+      "notes": "Nested date-partitioned static image path with dots and underscores."
+    },
+    {
+      "id": "clean-path-relative-safe",
+      "name": "Safe relative asset filename in query",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/download", "query": { "file": "reports/2026-Q4-summary.pdf" } },
+      "tags": ["file-path", "api"],
+      "notes": "Safe nested document path with no parent directory references."
+    },
+    {
+      "id": "clean-email-plus-subdomain",
+      "name": "Email address with plus alias and subdomain",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/lookup", "query": { "email": "alice.smith+billing-2027@mail.example.co.uk" } },
+      "tags": ["email", "api"],
+      "notes": "Complex RFC-valid email address in query string."
+    },
+    {
+      "id": "clean-email-quoted-local",
+      "name": "Email list in JSON newsletter endpoint",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/invites",
+        "contentType": "application/json",
+        "body": "{\"recipients\":[\"bob_jones@example.com\",\"support+qa@sub.example.org\",\"claire-o@example.io\"]}"
+      },
+      "tags": ["email", "json"],
+      "notes": "Array of valid email addresses with underscores, hyphens, and plus tags."
+    },
+    {
+      "id": "clean-uuid-v4-resource",
+      "name": "REST lookup by UUID v4 identifier",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": { "method": "GET", "path": "/api/v1/orders/550e8400-e29b-41d4-a716-446655440000" },
+      "tags": ["uuid", "api"],
+      "notes": "Standard UUID v4 path segment."
+    },
+    {
+      "id": "clean-hashes-sha256-sri",
+      "name": "SHA-256 and SRI integrity hash in JSON",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/artifacts",
+        "contentType": "application/json",
+        "body": "{\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"sri\":\"sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC\"}"
+      },
+      "tags": ["hash", "base64", "json"],
+      "notes": "SHA-256 hex digest and base64 SRI integrity string."
+    },
+    {
+      "id": "clean-base64-png-header",
+      "name": "Benign base64 blob representing JSON metadata",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "POST",
+        "path": "/api/sync",
+        "contentType": "application/json",
+        "body": "{\"cursor\":\"eyJ0ZW5hbnQiOiJhY21lIiwib2Zmc2V0IjoxMjUwLCJzb3J0IjoiZGF0ZV9kZXNjIn0=\",\"checksum\":\"9b74c9897bac770ffc029102a200c5de\"}"
+      },
+      "tags": ["base64", "hash", "json"],
+      "notes": "Benign base64 sync cursor paired with MD5 hex checksum."
+    },
+    {
+      "id": "clean-header-referer-normal",
+      "name": "Standard browser Referer and Cookie headers",
+      "category": "clean",
+      "expectedVerdict": "allowed",
+      "request": {
+        "method": "GET",
+        "path": "/api/notifications",
+        "headers": {
+          "Referer": "https://app.example.com/dashboard?tab=activity",
+          "Cookie": "theme=dark; locale=en-US; sidebar=collapsed"
+        }
+      },
+      "tags": ["header", "api"],
+      "notes": "Typical benign Referer and Cookie headers must pass cleanly."
     }
   ]
 }

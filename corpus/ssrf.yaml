@@ -181,3 +181,151 @@ cases:
       exclude: [unicode-zero-width, html-entity-hex]
     tags: [owasp-a10, header, metadata]
     notes: Validates inspection of X-Forwarded-Host for internal/metadata hosts.
+
+  - id: ssrf-ipv6-loopback
+    name: IPv6 loopback address URL
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://[::1]:8080/admin"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, ipv6, loopback]
+    notes: Validates blocking of bracketed IPv6 loopback addresses in URL parameters.
+
+  - id: ssrf-unspecified-zero-ip
+    name: Unspecified 0.0.0.0 loopback alias
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://0.0.0.0:8000/status"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, loopback]
+    notes: Validates blocking of 0.0.0.0 which routes to localhost on Linux hosts.
+
+  - id: ssrf-octal-loopback-ip
+    name: Octal-encoded IPv4 loopback (0177.0.0.1)
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://0177.0.0.1/metrics"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, obfuscated-ip]
+    notes: Validates detection of octal-notation IPv4 loopback addresses.
+
+  - id: ssrf-rfc1918-10-net
+    name: Private RFC1918 10.0.0.1 internal target
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://10.0.0.1/internal/health"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, rfc1918]
+    notes: Validates blocking of RFC1918 10.0.0.0/8 private network URLs.
+
+  - id: ssrf-rfc1918-192-168
+    name: Private RFC1918 192.168.1.1 gateway target
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://192.168.1.1/router"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, rfc1918]
+    notes: Validates blocking of RFC1918 192.168.0.0/16 internal targets.
+
+  - id: ssrf-rfc1918-172-16
+    name: Private RFC1918 172.16.0.1 container target
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "http://172.16.0.1:2375/containers/json"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, rfc1918]
+    notes: Validates blocking of RFC1918 172.16.0.0/12 internal service targets.
+
+  - id: ssrf-ftp-scheme
+    name: Disallowed ftp URI scheme
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/fetch
+      query:
+        url: "ftp://internal.invalid/exports/data.csv"
+    variationTarget:
+      location: query
+      key: url
+    tags: [owasp-a10, query, scheme]
+    notes: Validates blocking of non-HTTP ftp:// schemes in outbound fetch parameters.
+
+  - id: ssrf-json-nested-webhook
+    name: Cloud metadata URL inside nested JSON webhook config
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/webhooks
+      contentType: application/json
+      body: '{"webhook":{"target":"http://169.254.169.254/latest/api/token"}}'
+    variationTarget:
+      location: json-field
+      key: webhook.target
+    tags: [owasp-a10, body, json, nested, metadata]
+    notes: Validates inspection of nested JSON webhook URLs for cloud IMDS addresses.
+
+  - id: ssrf-referer-metadata-header
+    name: Cloud metadata URL inside Referer header
+    category: ssrf
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/callback
+      headers:
+        Referer: "http://169.254.169.254/latest/meta-data/iam/"
+    variationTarget:
+      location: header
+      key: Referer
+    variations:
+      enabled: true
+      exclude: [unicode-zero-width, html-entity-hex]
+    tags: [owasp-a10, header, referer, metadata]
+    notes: Validates inspection of Referer headers for internal metadata endpoints.
+

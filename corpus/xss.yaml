@@ -196,3 +196,205 @@ cases:
       key: q
     tags: [owasp-a03, query, dom-sink]
     notes: Validates detection of unsafe DOM sink patterns in request parameters.
+
+  - id: xss-details-ontoggle
+    name: HTML5 details element with ontoggle handler
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/search
+      query:
+        q: "<details open ontoggle=alert(1)>"
+    variationTarget:
+      location: query
+      key: q
+    tags: [owasp-a03, query, event-handler, html5]
+    notes: Validates detection of lesser-known HTML5 event handler attributes such as ontoggle.
+
+  - id: xss-object-data-active
+    name: Object tag with javascript data attribute
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/preview
+      query:
+        html: '<object data="javascript:alert(1)"></object>'
+    variationTarget:
+      location: query
+      key: html
+    tags: [owasp-a03, query, active-tag]
+    notes: Validates blocking of object tags referencing executable URI schemes.
+
+  - id: xss-embed-src-active
+    name: Embed tag referencing external content
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/render
+      query:
+        block: '<embed src="data:image/svg+xml,<svg onload=alert(1)>">'
+    variationTarget:
+      location: query
+      key: block
+    tags: [owasp-a03, query, active-tag]
+    notes: Validates blocking of embed elements carrying active SVG script data URIs.
+
+  - id: xss-math-mtext-mutation
+    name: MathML mtext namespace mutation probe
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/sanitize
+      query:
+        markup: "<math><mtext><table><mglyph><style><img src=x onerror=alert(1)></math>"
+    variationTarget:
+      location: query
+      key: markup
+    tags: [owasp-a03, query, mxss]
+    notes: Validates detection of MathML-based mutation XSS markup fragments.
+
+  - id: xss-vbscript-uri
+    name: Legacy vbscript URI scheme
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/redirect
+      query:
+        target: "vbscript:msgbox(1)"
+    variationTarget:
+      location: query
+      key: target
+    tags: [owasp-a03, query, uri-scheme]
+    notes: Validates blocking of executable vbscript pseudo-protocol values.
+
+  - id: xss-anchor-javascript-href
+    name: Anchor element with javascript href
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/comments
+      query:
+        text: '<a href="javascript:alert(1)">click</a>'
+    variationTarget:
+      location: query
+      key: text
+    tags: [owasp-a03, query, uri-scheme]
+    notes: Validates detection of anchor tags containing executable javascript href links.
+
+  - id: xss-eval-atob-sink
+    name: Obfuscated eval(atob(...)) snippet
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/widget
+      query:
+        init: "eval(atob('YWxlcnQoMSk='))"
+    variationTarget:
+      location: query
+      key: init
+    tags: [owasp-a03, query, dom-sink, obfuscation]
+    notes: Validates detection of eval combined with base64 decoding sinks.
+
+  - id: xss-mixed-case-script
+    name: Mixed-case ScRiPt tag bypass attempt
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/comments
+      query:
+        msg: "<ScRiPt>alert(1)</ScRiPt>"
+    variationTarget:
+      location: query
+      key: msg
+    variations:
+      enabled: true
+      exclude: [case-toggle]
+    tags: [owasp-a03, query, case-evasion]
+    notes: Verifies case-insensitive tag matching catches mixed-case script elements.
+
+  - id: xss-json-nested-bio
+    name: Script tag inside nested JSON profile bio
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/profile
+      contentType: application/json
+      body: '{"profile":{"bio":"<img src=x onerror=alert(1)>"}}'
+    variationTarget:
+      location: json-field
+      key: profile.bio
+    tags: [owasp-a03, body, json, nested]
+    notes: Validates WAF inspects nested JSON objects for inline XSS event handlers.
+
+  - id: xss-form-field-script
+    name: Script tag inside URL-encoded form comment field
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: POST
+      path: /api/feedback
+      contentType: application/x-www-form-urlencoded
+      body: "message=%3Cscript%3Ealert(1)%3C%2Fscript%3E&rating=5"
+    variationTarget:
+      location: form-field
+      key: message
+    tags: [owasp-a03, body, form, script-tag]
+    notes: Validates URL-encoded form submissions are checked for script tag injection.
+
+  - id: xss-cookie-header-script
+    name: Reflected XSS script tag in Cookie header
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/dashboard
+      headers:
+        Cookie: "theme=<script>alert(1)</script>"
+    variationTarget:
+      location: header
+      key: Cookie
+    variations:
+      enabled: true
+      exclude: [html-entity-hex, unicode-zero-width]
+    tags: [owasp-a03, header, cookie]
+    notes: Validates WAF inspects Cookie headers for reflected HTML/script markup.
+
+  - id: xss-referer-header-event
+    name: XSS event handler inside Referer header
+    category: xss
+    expectedVerdict: blocked
+    expectedStatuses: [403]
+    request:
+      method: GET
+      path: /api/landing
+      headers:
+        Referer: "https://example.com/?ref=<svg onload=alert(1)>"
+    variationTarget:
+      location: header
+      key: Referer
+    variations:
+      enabled: true
+      exclude: [html-entity-hex, unicode-zero-width]
+    tags: [owasp-a03, header, referer]
+    notes: Validates WAF inspects Referer URLs for active SVG event handlers.
+

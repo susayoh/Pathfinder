@@ -8,6 +8,12 @@ export const ATTACK_CATEGORIES = [
   'ssrf',
   'header-injection',
   'sensitive-file-probes',
+  'open-redirect',
+  'crlf-injection',
+  'xxe',
+  'ldap-injection',
+  'nosql-injection',
+  'ssti',
 ] as const;
 
 export const ALL_CATEGORIES = [...ATTACK_CATEGORIES, 'clean'] as const;
