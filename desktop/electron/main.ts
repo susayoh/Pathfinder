@@ -8,6 +8,8 @@ import {
   ALL_CATEGORIES,
   type BrainConnectionTestRequest,
   type BrainConnectionTestResult,
+  type ChainPlan,
+  type ChainProposeRequest,
   type CorpusPayload,
   type DesktopSettings,
   type LabSessionEvent,
@@ -67,6 +69,7 @@ const DEFAULT_SETTINGS: DesktopSettings = {
 let mainWindow: BrowserWindow | null = null;
 let activeChild: ChildProcess | null = null;
 let labManagerInstance: any = null;
+const chainPlannerInstances = new Map<string, any>();
 
 async function getLabManager(): Promise<any> {
   if (labManagerInstance) return labManagerInstance;
@@ -603,6 +606,47 @@ function registerIpc(): void {
   ipcMain.handle('lab:kill', async (_e, id: string) => {
     const manager = await getLabManager();
     return manager.killSession(id, 'kill-switch');
+  });
+  ipcMain.handle('chain:list', async () => {
+    const seen = new Map<string, ChainPlan>();
+    for (const planner of new Set(chainPlannerInstances.values())) {
+      for (const plan of planner.listPlans() as ChainPlan[]) {
+        seen.set(plan.id, plan);
+      }
+    }
+    return [...seen.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  });
+  ipcMain.handle('chain:propose', async (_e, req: ChainProposeRequest) => {
+    const manager = await getLabManager();
+    const repoDir = resolveEngineDir();
+    const lib = await importPathfinderLib(repoDir);
+    const brainCfg = lib.resolveBrainConfig({
+      preset: req.brain?.provider || 'ollama',
+      model: req.brain?.model?.trim() || undefined,
+      baseUrl: req.brain?.baseUrl?.trim() || undefined,
+    });
+    const apiKey = lib.resolveBrainApiKey(brainCfg);
+    const planner = new lib.LabChainPlanner(manager, async (prompt: string) =>
+      lib.callBrainProvider(brainCfg, [{ role: 'user', content: prompt }], { apiKey }),
+    );
+    const plan = await planner.proposePlan(req.sessionId, req.context, { budget: req.budget });
+    chainPlannerInstances.set(plan.id, planner);
+    return plan as ChainPlan;
+  });
+  ipcMain.handle('chain:approve', (_e, planId: string, stepId: string) => {
+    const planner = chainPlannerInstances.get(planId);
+    if (!planner) throw new Error(`Chain plan "${planId}" not found.`);
+    return planner.approveStep(planId, stepId) as ChainPlan;
+  });
+  ipcMain.handle('chain:reject', (_e, planId: string, stepId: string) => {
+    const planner = chainPlannerInstances.get(planId);
+    if (!planner) throw new Error(`Chain plan "${planId}" not found.`);
+    return planner.rejectStep(planId, stepId) as ChainPlan;
+  });
+  ipcMain.handle('chain:execute', async (_e, planId: string, stepId: string) => {
+    const planner = chainPlannerInstances.get(planId);
+    if (!planner) throw new Error(`Chain plan "${planId}" not found.`);
+    return (await planner.executeStep(planId, stepId)) as ChainPlan;
   });
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  ChainPlan,
   CorpusPayload,
   DesktopSettings,
   LabSessionRecord,
@@ -10,6 +11,7 @@ import type {
   StreamedCaseItem,
 } from '../electron/types';
 import { BrainView } from './components/BrainView';
+import { ChainPlannerView } from './components/ChainPlannerView';
 import { CorpusView } from './components/CorpusView';
 import { GraphView } from './components/GraphView';
 import { HistoryView } from './components/HistoryView';
@@ -18,6 +20,7 @@ import { LiveRunView } from './components/LiveRunView';
 import { ResultsView } from './components/ResultsView';
 import { SetupView } from './components/SetupView';
 import { Sidebar, type ViewId } from './components/Sidebar';
+import { chainPlanToGraphEvents } from './lib/chain-helpers';
 import {
   cancelActiveRun,
   clearHistoryEntries,
@@ -213,6 +216,38 @@ export function App() {
     [selectedHistoryId],
   );
 
+  const handleAttachChainPlan = useCallback(
+    (plan: ChainPlan) => {
+      setHistory((prev) => {
+        const targetId = selectedHistoryId || prev[0]?.id;
+        if (!targetId) return prev;
+        const next = prev.map((entry) => {
+          if (entry.id !== targetId) return entry;
+          const existing = entry.report.chainPlans ?? [];
+          const updated = [plan, ...existing.filter((p) => p.id !== plan.id)];
+          return {
+            ...entry,
+            report: {
+              ...entry.report,
+              chainPlans: updated,
+            },
+          };
+        });
+        saveLocalHistory(next);
+        return next;
+      });
+    },
+    [selectedHistoryId],
+  );
+
+  const handleChainPlanUpdated = useCallback((plan: ChainPlan, host?: string) => {
+    const newEvents = chainPlanToGraphEvents(plan, host);
+    setGraphEvents((prev) => [
+      ...prev.filter((ev) => !(ev.type === 'lab:chain-step' && ev.planId === plan.id)),
+      ...newEvents,
+    ]);
+  }, []);
+
   const selectedEntry = history.find((h) => h.id === selectedHistoryId) ?? history[0] ?? null;
   const findingsCount = selectedEntry
     ? selectedEntry.report.misses.length + selectedEntry.report.falsePositives.length
@@ -289,6 +324,17 @@ export function App() {
               config={settings.defaultConfig}
               selectedReport={selectedEntry}
               onAttachToReport={handleAttachLabSession}
+              onOpenSetup={() => setView('setup')}
+            />
+          )}
+
+          {view === 'chain' && (
+            <ChainPlannerView
+              config={settings.defaultConfig}
+              selectedReport={selectedEntry}
+              onPlanUpdated={handleChainPlanUpdated}
+              onAttachPlanToReport={handleAttachChainPlan}
+              onOpenLab={() => setView('lab')}
               onOpenSetup={() => setView('setup')}
             />
           )}

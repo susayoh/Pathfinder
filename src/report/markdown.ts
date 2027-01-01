@@ -1,3 +1,4 @@
+import type { ChainPlan } from '../lab/chain-planner.js';
 import { formatHostAuditMarkdown } from '../lab/host-audit.js';
 import { formatObjectiveCheckMarkdown } from '../lab/objective-tracker.js';
 import type { LabSessionRecord } from '../lab/types.js';
@@ -133,6 +134,39 @@ function renderCaseDetails(title: string, items: ExecutedCaseResult[], headingLe
           `    - \`${fu.kind}\` (${fu.confirmed ? '**CONFIRMED**' : 'not confirmed'}, HTTP ${fu.statusCode ?? 'ERR'}): ${escapeCell(fu.summary)}`,
         );
       }
+    }
+  }
+  return lines;
+}
+
+export function formatChainPlanMarkdown(plan: ChainPlan): string[] {
+  const lines: string[] = [];
+  lines.push(`### Plan: ${escapeCell(plan.objective)} (\`${plan.id.slice(0, 8)}\`)`);
+  lines.push('');
+  lines.push(
+    `- **Session:** \`${escapeCell(plan.sessionId)}\` · **Budget:** ${plan.executedCount}/${plan.budget} executed · **Created:** ${plan.createdAt}`,
+  );
+  lines.push('');
+  lines.push('| # | Title | Risk | Status | Command | Rationale | Expected Signal |');
+  lines.push('| ---: | --- | --- | --- | --- | --- | --- |');
+  plan.steps.forEach((step, idx) => {
+    lines.push(
+      `| ${idx + 1} | ${escapeCell(step.title)} | \`${step.risk}\` | \`${step.status}\` | \`${escapeCell(step.command)}\` | ${escapeCell(step.rationale)} | ${escapeCell(step.expectedSignal || '—')} |`,
+    );
+  });
+  lines.push('');
+  for (let i = 0; i < plan.steps.length; i++) {
+    const step = plan.steps[i]!;
+    if (step.output) {
+      lines.push(`#### Step ${i + 1} Output: ${escapeCell(step.title)}`);
+      lines.push('');
+      lines.push('```text');
+      lines.push(step.output);
+      lines.push('```');
+      lines.push('');
+    } else if (step.error) {
+      lines.push(`- **Step ${i + 1} (${escapeCell(step.status)}):** ${escapeCell(step.error)}`);
+      lines.push('');
     }
   }
   return lines;
@@ -518,6 +552,14 @@ export function renderMarkdownReport(report: PathfinderReport): string {
       }
       lines.push('```');
       lines.push('');
+    }
+  }
+
+  if (report.chainPlans && report.chainPlans.length > 0) {
+    lines.push('## Lab Chain Plans');
+    lines.push('');
+    for (const plan of report.chainPlans) {
+      lines.push(...formatChainPlanMarkdown(plan));
     }
   }
 

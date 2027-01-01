@@ -265,6 +265,27 @@ export interface LabAuditEvent {
   }>;
 }
 
+export interface LabChainStepEvent {
+  type: 'lab:chain-step';
+  ts: string;
+  planId: string;
+  sessionId: string;
+  host?: string;
+  objective: string;
+  stepId: string;
+  stepIndex: number;
+  title: string;
+  command: string;
+  rationale: string;
+  expectedSignal: string;
+  risk: 'read-only' | 'state-changing';
+  status: 'proposed' | 'approved' | 'rejected' | 'executed' | 'failed' | 'skipped';
+  output?: string;
+  error?: string;
+  executedCount: number;
+  budget: number;
+}
+
 export type PathfinderEvent =
   | RunStartEvent
   | RouteDiscoveredEvent
@@ -281,6 +302,7 @@ export type PathfinderEvent =
   | ReconExposureEvent
   | ReconCompleteEvent
   | LabAuditEvent
+  | LabChainStepEvent
   | WorkerStatusEvent
   | RunCompleteEvent;
 

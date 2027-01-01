@@ -201,3 +201,144 @@ test('reportToEvents emits lab:audit node attached to scoped host node', () => {
   assert.equal(auditNode.data.highlighted, true);
   assert.ok(layout.edges.some((e) => e.source === 'host:127.0.0.1' && e.target === 'audit:audit-1'));
 });
+
+test('reportToEvents emits lab:chain-step nodes with proposed-by-brain edges and status colors', () => {
+  const base = createDemoHistory()[0]!.report;
+  const report = {
+    ...base,
+    labSessions: [
+      {
+        id: 'lab-chain-1',
+        mode: 'connect' as const,
+        status: 'connected' as const,
+        scopedHost: '10.10.10.5',
+        target: 'http://10.10.10.5:8080',
+        port: 9001,
+        timeoutSeconds: 60,
+        startedAt: '2027-01-01T12:00:00.000Z',
+        durationMs: 1000,
+        bytesSent: 0,
+        bytesReceived: 0,
+        commandsSent: 0,
+        rejectedConnections: 0,
+        entries: [],
+      },
+    ],
+    chainPlans: [
+      {
+        id: 'plan-1',
+        sessionId: 'lab-chain-1',
+        objective: 'read user flag',
+        createdAt: '2027-01-01T12:00:00.000Z',
+        budget: 10,
+        executedCount: 1,
+        steps: [
+          {
+            id: 's-proposed',
+            title: 'Proposed Step',
+            command: 'id',
+            rationale: 'r1',
+            expectedSignal: 'uid=',
+            risk: 'read-only' as const,
+            status: 'proposed' as const,
+            proposedAt: '2027-01-01T12:00:01.000Z',
+          },
+          {
+            id: 's-approved',
+            title: 'Approved Step',
+            command: 'hostname',
+            rationale: 'r2',
+            expectedSignal: 'host',
+            risk: 'read-only' as const,
+            status: 'approved' as const,
+            proposedAt: '2027-01-01T12:00:01.000Z',
+          },
+          {
+            id: 's-executed',
+            title: 'Executed Step',
+            command: 'whoami',
+            rationale: 'r3',
+            expectedSignal: 'user',
+            risk: 'read-only' as const,
+            status: 'executed' as const,
+            proposedAt: '2027-01-01T12:00:01.000Z',
+            output: 'ctfuser',
+          },
+          {
+            id: 's-failed',
+            title: 'Failed Step',
+            command: 'ls /root',
+            rationale: 'r4',
+            expectedSignal: 'listing',
+            risk: 'read-only' as const,
+            status: 'failed' as const,
+            proposedAt: '2027-01-01T12:00:01.000Z',
+            error: 'permission denied',
+          },
+          {
+            id: 's-rejected',
+            title: 'Rejected Step',
+            command: 'touch /tmp/x',
+            rationale: 'r5',
+            expectedSignal: 'created',
+            risk: 'state-changing' as const,
+            status: 'rejected' as const,
+            proposedAt: '2027-01-01T12:00:01.000Z',
+            error: 'denied by operator',
+          },
+          {
+            id: 's-skipped',
+            title: 'Skipped Step',
+            command: 'uname -a',
+            rationale: 'r6',
+            expectedSignal: 'kernel',
+            risk: 'read-only' as const,
+            status: 'skipped' as const,
+            proposedAt: '2027-01-01T12:00:01.000Z',
+            error: 'budget reached',
+          },
+        ],
+      },
+    ],
+  };
+
+  const events = reportToEvents(report);
+  const chainEvents = events.filter((e) => e.type === 'lab:chain-step');
+  assert.equal(chainEvents.length, 6);
+
+  const state = buildGraphFromEvents(events, report.target);
+  const layout = computeGraphLayout(state, {
+    category: 'all',
+    status: 'all',
+    search: 'ctfuser',
+    clusteringEnabled: false,
+    expandedRouteIds: new Set(),
+  });
+
+  const statusByStep: Record<string, string | undefined> = {};
+  for (const id of ['s-proposed', 's-approved', 's-executed', 's-failed', 's-rejected', 's-skipped']) {
+    const node = layout.nodes.find((n) => n.id === `chain:plan-1:${id}`);
+    assert.ok(node, `missing node for ${id}`);
+    assert.equal(node.kind, 'brain');
+    statusByStep[id] = node.data.status;
+    assert.ok(
+      layout.edges.some(
+        (e) =>
+          e.source === 'host:10.10.10.5' &&
+          e.target === `chain:plan-1:${id}` &&
+          e.kind === 'proposed-by-brain',
+      ),
+    );
+  }
+  assert.equal(statusByStep['s-proposed'], 'in-flight');
+  assert.equal(statusByStep['s-approved'], 'active');
+  assert.equal(statusByStep['s-executed'], 'blocked');
+  assert.equal(statusByStep['s-failed'], 'miss');
+  assert.equal(statusByStep['s-rejected'], 'dead-end');
+  assert.equal(statusByStep['s-skipped'], 'false-positive');
+
+  const execNode = layout.nodes.find((n) => n.id === 'chain:plan-1:s-executed');
+  assert.equal(execNode?.data.highlighted, true);
+  assert.equal(execNode?.data.command, 'whoami');
+  assert.equal(execNode?.data.stepOutput, 'ctfuser');
+});

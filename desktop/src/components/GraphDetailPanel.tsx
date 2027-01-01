@@ -183,6 +183,54 @@ export function GraphDetailPanel({
           </div>
         )}
 
+        {(node.command || node.expectedSignal || node.chainRisk || node.stepOutput) && (
+          <div className="space-y-2.5 border-t border-[#242424] pt-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-neutral-300">Chain Step</span>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                {node.chainRisk && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 ${
+                      node.chainRisk === 'state-changing'
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                        : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                    }`}
+                  >
+                    {node.chainRisk}
+                  </span>
+                )}
+                {node.chainStatus && (
+                  <span className="rounded border border-[#2e2e2e] bg-[#161616] px-1.5 py-0.5 text-neutral-200">
+                    {node.chainStatus}
+                  </span>
+                )}
+              </div>
+            </div>
+            {node.command && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-neutral-500">Command</div>
+                <pre className="whitespace-pre-wrap break-all rounded border border-[#242424] bg-[#060606] p-2 font-mono text-[11px] text-neutral-100">
+                  {node.command}
+                </pre>
+              </div>
+            )}
+            {node.expectedSignal && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-neutral-500">Expected Signal</div>
+                <div className="text-[12px] text-neutral-300">{node.expectedSignal}</div>
+              </div>
+            )}
+            {node.stepOutput && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-neutral-500">Captured Output</div>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-[#242424] bg-[#060606] p-2 font-mono text-[11px] text-neutral-200">
+                  {node.stepOutput}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+
         {node.auditItems && node.auditItems.length > 0 && (
           <div className="space-y-2 border-t border-[#242424] pt-3.5">
             <div className="text-[11px] font-semibold text-neutral-300">

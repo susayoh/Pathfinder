@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type {
   BrainConnectionTestRequest,
+  ChainProposeRequest,
   DesktopSettings,
   LabSessionEvent,
   LabSessionStartRequest,
@@ -31,6 +32,11 @@ const api: PathfinderDesktopApi = {
   runLabHostAudit: (id: string) => ipcRenderer.invoke('lab:audit', id),
   runLabObjectiveCheck: (id: string, files: string[]) => ipcRenderer.invoke('lab:objectives', id, files),
   killLabSession: (id: string) => ipcRenderer.invoke('lab:kill', id),
+  listChainPlans: () => ipcRenderer.invoke('chain:list'),
+  proposeChainPlan: (req: ChainProposeRequest) => ipcRenderer.invoke('chain:propose', req),
+  approveChainStep: (planId: string, stepId: string) => ipcRenderer.invoke('chain:approve', planId, stepId),
+  rejectChainStep: (planId: string, stepId: string) => ipcRenderer.invoke('chain:reject', planId, stepId),
+  executeChainStep: (planId: string, stepId: string) => ipcRenderer.invoke('chain:execute', planId, stepId),
   onLabSessionEvent: (callback: (event: LabSessionEvent) => void) => {
     const listener = (_event: IpcRendererEvent, payload: LabSessionEvent) => callback(payload);
     ipcRenderer.on('lab:event', listener);

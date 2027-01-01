@@ -73,6 +73,11 @@ export interface GraphNodeData extends Record<string, unknown> {
     status: string;
     summary: string;
   }>;
+  command?: string;
+  expectedSignal?: string;
+  chainRisk?: 'read-only' | 'state-changing';
+  chainStatus?: 'proposed' | 'approved' | 'rejected' | 'executed' | 'failed' | 'skipped';
+  stepOutput?: string;
 }
 
 export interface GraphNodeSpec {
@@ -780,6 +785,73 @@ export function applyPathfinderEvent(
       label: 'host-audit',
       animated: event.status === 'running',
     });
+  } else if (event.type === 'lab:chain-step') {
+    let parentId = rootNodeId();
+    if (event.host) {
+      const hId = hostNodeId(event.host);
+      if (!state.nodes.has(hId)) {
+        state.nodes.set(hId, {
+          id: hId,
+          kind: 'host',
+          parentId: rootNodeId(),
+          edgeKind: 'discovered-from',
+          data: {
+            id: hId,
+            kind: 'host',
+            label: event.host,
+            subtitle: 'lab host',
+            status: 'active',
+          },
+        });
+      }
+      parentId = hId;
+    }
+    const nodeId = `chain:${event.planId}:${event.stepId}`;
+    const mappedStatus: GraphNodeStatus =
+      event.status === 'executed'
+        ? 'blocked'
+        : event.status === 'failed'
+          ? 'miss'
+          : event.status === 'rejected'
+            ? 'dead-end'
+            : event.status === 'skipped'
+              ? 'false-positive'
+              : event.status === 'approved'
+                ? 'active'
+                : 'in-flight';
+    const edgeLabel = `${event.risk} · ${event.status}`;
+    const isDeadOrErr =
+      event.status === 'rejected' || event.status === 'failed' || event.status === 'skipped';
+    state.nodes.set(nodeId, {
+      id: nodeId,
+      kind: 'brain',
+      parentId,
+      edgeKind: 'proposed-by-brain',
+      edgeLabel,
+      data: {
+        id: nodeId,
+        kind: 'brain',
+        label: event.title,
+        subtitle: `#${event.stepIndex} · ${event.risk} · ${event.status}`,
+        status: mappedStatus,
+        rationale: event.rationale,
+        command: event.command,
+        expectedSignal: event.expectedSignal,
+        chainRisk: event.risk,
+        chainStatus: event.status,
+        stepOutput: event.output,
+        deadEndReason: isDeadOrErr ? (event.error ?? `Step ${event.status}.`) : undefined,
+      },
+    });
+    const edgeId = `e:chain:${parentId}->${nodeId}`;
+    state.edges.set(edgeId, {
+      id: edgeId,
+      source: parentId,
+      target: nodeId,
+      kind: 'proposed-by-brain',
+      label: edgeLabel,
+      animated: event.status === 'proposed',
+    });
   } else if (event.type === 'run:complete') {
     const root = state.nodes.get(rootNodeId());
     if (root) {
@@ -819,6 +891,9 @@ function matchesSearch(data: GraphNodeData, query: string): boolean {
     data.variationChain,
     data.severity,
     data.request?.rawPath,
+    data.command,
+    data.expectedSignal,
+    data.stepOutput,
     ...(data.auditItems?.flatMap((i) => [i.label, i.command, i.summary]) ?? []),
   ]
     .filter(Boolean)
@@ -1067,7 +1142,7 @@ export function computeGraphLayout(
       source: mappedParent,
       target: br.id,
       kind: 'proposed-by-brain',
-      label: br.data.variationChain,
+      label: br.edgeLabel ?? br.data.variationChain,
       animated: br.data.status === 'in-flight',
     });
   }
@@ -1423,6 +1498,37 @@ export function reportToEvents(report: PathfinderReport): PathfinderEvent[] {
         status: item.status,
         summary: item.summary,
       })),
+    });
+  }
+
+  // 4. Lab chain plans
+  const sessionHostMap = new Map<string, string>();
+  for (const session of report.labSessions ?? []) {
+    if (session.scopedHost) sessionHostMap.set(session.id, session.scopedHost);
+  }
+  for (const plan of report.chainPlans ?? []) {
+    const host = sessionHostMap.get(plan.sessionId);
+    plan.steps.forEach((step, idx) => {
+      events.push({
+        type: 'lab:chain-step',
+        ts: step.executedAt ?? step.decidedAt ?? step.proposedAt ?? ts(),
+        planId: plan.id,
+        sessionId: plan.sessionId,
+        host,
+        objective: plan.objective,
+        stepId: step.id,
+        stepIndex: idx + 1,
+        title: step.title,
+        command: step.command,
+        rationale: step.rationale,
+        expectedSignal: step.expectedSignal,
+        risk: step.risk,
+        status: step.status,
+        output: step.output,
+        error: step.error,
+        executedCount: plan.executedCount,
+        budget: plan.budget,
+      });
     });
   }
 

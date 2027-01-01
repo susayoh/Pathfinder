@@ -9,8 +9,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, Check, ChevronDown, ChevronRight, Copy, PlusCircle } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, Copy, Download, PlusCircle } from 'lucide-react';
 import type { ExecutedCaseResult, RunHistoryEntry, SeverityLevel } from '../../electron/types';
+import { formatReportMarkdownClient, triggerFileDownload } from '../lib/chain-helpers';
 import { promoteFindingToCorpus } from '../lib/client';
 import {
   formatDelta,
@@ -137,8 +138,40 @@ export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: Results
             </div>
           )}
         </div>
-        <div className="font-mono text-[11px] tabular-nums text-neutral-500">
-          p50 {report.summary.latencyMs.p50}ms · p95 {report.summary.latencyMs.p95}ms · max {report.summary.latencyMs.max}ms
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="font-mono text-[11px] tabular-nums text-neutral-500">
+            p50 {report.summary.latencyMs.p50}ms · p95 {report.summary.latencyMs.p95}ms · max {report.summary.latencyMs.max}ms
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                triggerFileDownload(
+                  `pathfinder-report-${entry.id.slice(0, 8)}.json`,
+                  JSON.stringify(report, null, 2),
+                  'application/json',
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#2e2e2e] bg-[#121212] px-2.5 py-1.5 text-[11px] text-neutral-200 hover:border-neutral-500"
+            >
+              <Download className="h-3 w-3" aria-hidden="true" />
+              Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                triggerFileDownload(
+                  `pathfinder-report-${entry.id.slice(0, 8)}.md`,
+                  formatReportMarkdownClient(report),
+                  'text/markdown',
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#2e2e2e] bg-[#121212] px-2.5 py-1.5 text-[11px] text-neutral-200 hover:border-neutral-500"
+            >
+              <Download className="h-3 w-3" aria-hidden="true" />
+              Export Markdown
+            </button>
+          </div>
         </div>
       </header>
 
@@ -280,7 +313,11 @@ export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: Results
               { id: 'coverage' as const, label: 'Coverage Matrix', count: report.coverageMatrix?.routes.length ?? 0 },
               { id: 'recon' as const, label: 'Network Recon', count: report.recon?.summary.openCount ?? 0 },
               { id: 'brain' as const, label: 'Brain Summary', count: report.brainSummary?.proposalsExecuted ?? 0 },
-              { id: 'lab' as const, label: 'Lab Sessions', count: report.labSessions?.length ?? 0 },
+              {
+                id: 'lab' as const,
+                label: 'Lab Sessions',
+                count: (report.labSessions?.length ?? 0) + (report.chainPlans?.length ?? 0),
+              },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -766,12 +803,109 @@ export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: Results
             </div>
           ) : detailTab === 'lab' ? (
             <div className="space-y-4">
-              {!report.labSessions || report.labSessions.length === 0 ? (
+              {(!report.labSessions || report.labSessions.length === 0) &&
+              (!report.chainPlans || report.chainPlans.length === 0) ? (
                 <div className="py-10 text-center text-[13px] text-neutral-500">
-                  No lab sessions logged to this report yet. Open the Lab Session view in Lab / CTF mode and click Log to Report.
+                  No lab sessions or chain plans logged to this report yet. Open Lab Session or Chain Planner in Lab / CTF mode and attach them to the active report.
                 </div>
               ) : (
-                report.labSessions.map((session) => (
+                <>
+                  {report.chainPlans && report.chainPlans.length > 0 && (
+                    <div data-testid="results-chain-plans" className="space-y-3">
+                      <h3 className="text-[12px] font-semibold text-neutral-200">
+                        Lab Chain Plans ({report.chainPlans.length})
+                      </h3>
+                      {report.chainPlans.map((plan) => (
+                        <div
+                          key={plan.id}
+                          className="overflow-hidden rounded-md border border-[#242424] bg-[#0a0a0a]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242424] bg-[#101010] px-4 py-2.5 text-[12px]">
+                            <div className="flex flex-wrap items-center gap-2 font-mono">
+                              <span className="font-semibold text-neutral-100">{plan.objective}</span>
+                              <span className="text-neutral-600">·</span>
+                              <span className="text-neutral-400">plan {plan.id.slice(0, 8)}</span>
+                              <span className="text-neutral-600">·</span>
+                              <span className="text-neutral-500">session {plan.sessionId}</span>
+                            </div>
+                            <span className="font-mono text-[11px] tabular-nums text-neutral-300">
+                              {plan.executedCount}/{plan.budget} executed
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left font-mono text-[11px]">
+                              <thead className="border-b border-[#242424] bg-[#121212] text-[10px] uppercase tracking-wider text-neutral-500">
+                                <tr>
+                                  <th className="px-3 py-2 font-medium">#</th>
+                                  <th className="px-3 py-2 font-medium">Step</th>
+                                  <th className="px-3 py-2 font-medium">Risk</th>
+                                  <th className="px-3 py-2 font-medium">Status</th>
+                                  <th className="px-3 py-2 font-medium">Command</th>
+                                  <th className="px-3 py-2 font-medium">Outcome</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#1d1d1d]">
+                                {plan.steps.map((step, idx) => (
+                                  <tr key={step.id} className="align-top">
+                                    <td className="px-3 py-2 tabular-nums text-neutral-500">{idx + 1}</td>
+                                    <td className="px-3 py-2 text-neutral-200">{step.title}</td>
+                                    <td className="whitespace-nowrap px-3 py-2">
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                                          step.risk === 'state-changing'
+                                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                                            : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                                        }`}
+                                      >
+                                        {step.risk}
+                                      </span>
+                                    </td>
+                                    <td className="whitespace-nowrap px-3 py-2">
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                                          step.status === 'executed'
+                                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                            : step.status === 'failed'
+                                              ? 'border-red-500/40 bg-red-500/10 text-red-300'
+                                              : step.status === 'skipped'
+                                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                                                : step.status === 'approved'
+                                                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                                                  : 'border-[#2e2e2e] bg-[#161616] text-neutral-400'
+                                        }`}
+                                      >
+                                        {step.status}
+                                      </span>
+                                    </td>
+                                    <td className="break-all px-3 py-2 text-neutral-300">
+                                      <code>{step.command}</code>
+                                    </td>
+                                    <td className="px-3 py-2 text-neutral-300">
+                                      {step.output ? (
+                                        <details>
+                                          <summary className="cursor-pointer text-[10px] text-emerald-400 hover:text-emerald-300">
+                                            Captured output
+                                          </summary>
+                                          <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded border border-[#242424] bg-[#060606] p-2 text-[10px] text-neutral-200">
+                                            {step.output}
+                                          </pre>
+                                        </details>
+                                      ) : step.error ? (
+                                        <span className="text-[10px] text-neutral-400">{step.error}</span>
+                                      ) : (
+                                        <span className="text-[10px] text-neutral-600">—</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(report.labSessions ?? []).map((session) => (
                   <div key={session.id} className="overflow-hidden rounded-md border border-[#242424] bg-[#0a0a0a]">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242424] bg-[#101010] px-4 py-2.5 text-[12px]">
                       <div className="flex flex-wrap items-center gap-2 font-mono">
@@ -1071,7 +1205,8 @@ export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: Results
                       })}
                     </div>
                   </div>
-                ))
+                ))}
+                </>
               )}
             </div>
           ) : null}

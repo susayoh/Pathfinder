@@ -289,6 +289,7 @@ export interface PathfinderReport {
   brainSummary?: BrainReportSummary;
   recon?: ReconReport;
   labSessions?: LabSessionRecord[];
+  chainPlans?: ChainPlan[];
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];
   unexpectedStatuses: ExecutedCaseResult[];
@@ -808,6 +809,26 @@ export type PathfinderEvent =
       }>;
     }
   | {
+      type: 'lab:chain-step';
+      ts: string;
+      planId: string;
+      sessionId: string;
+      host?: string;
+      objective: string;
+      stepId: string;
+      stepIndex: number;
+      title: string;
+      command: string;
+      rationale: string;
+      expectedSignal: string;
+      risk: ChainStepRisk;
+      status: ChainStepStatus;
+      output?: string;
+      error?: string;
+      executedCount: number;
+      budget: number;
+    }
+  | {
       type: 'run:complete';
       ts: string;
       durationMs: number;
@@ -1017,6 +1038,59 @@ export interface DesktopSettings {
   defaultConfig: RunConfig;
 }
 
+export type ChainStepRisk = 'read-only' | 'state-changing';
+export type ChainStepStatus =
+  | 'proposed'
+  | 'approved'
+  | 'rejected'
+  | 'executed'
+  | 'failed'
+  | 'skipped';
+
+export interface ChainStep {
+  id: string;
+  title: string;
+  command: string;
+  rationale: string;
+  expectedSignal: string;
+  risk: ChainStepRisk;
+  status: ChainStepStatus;
+  proposedAt: string;
+  decidedAt?: string;
+  executedAt?: string;
+  output?: string;
+  error?: string;
+}
+
+export interface ChainPlan {
+  id: string;
+  sessionId: string;
+  objective: string;
+  createdAt: string;
+  budget: number;
+  executedCount: number;
+  steps: ChainStep[];
+}
+
+export interface ChainContext {
+  objective: string;
+  findingsSummary?: string;
+  reconSummary?: string;
+  hostAuditSummary?: string;
+  priorStepOutputs?: string;
+}
+
+export interface ChainProposeRequest {
+  sessionId: string;
+  context: ChainContext;
+  budget?: number;
+  brain?: {
+    provider?: string;
+    model?: string;
+    baseUrl?: string;
+  };
+}
+
 export interface PathfinderDesktopApi {
   getSettings(): Promise<DesktopSettings>;
   saveSettings(settings: DesktopSettings): Promise<DesktopSettings>;
@@ -1036,6 +1110,11 @@ export interface PathfinderDesktopApi {
   runLabHostAudit(id: string): Promise<LabSessionRecord>;
   runLabObjectiveCheck(id: string, files: string[]): Promise<ObjectiveCheckResponse>;
   killLabSession(id: string): Promise<LabSessionRecord>;
+  listChainPlans(): Promise<ChainPlan[]>;
+  proposeChainPlan(req: ChainProposeRequest): Promise<ChainPlan>;
+  approveChainStep(planId: string, stepId: string): Promise<ChainPlan>;
+  rejectChainStep(planId: string, stepId: string): Promise<ChainPlan>;
+  executeChainStep(planId: string, stepId: string): Promise<ChainPlan>;
   onLabSessionEvent(callback: (event: LabSessionEvent) => void): () => void;
   onRunEvent(callback: (event: LiveRunEvent) => void): () => void;
 }

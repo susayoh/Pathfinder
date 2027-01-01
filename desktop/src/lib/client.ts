@@ -1,6 +1,8 @@
 import type {
   BrainConnectionTestRequest,
   BrainConnectionTestResult,
+  ChainPlan,
+  ChainProposeRequest,
   CorpusPayload,
   DesktopSettings,
   LabSessionEvent,
@@ -504,6 +506,83 @@ export async function killLabSession(id: string): Promise<LabSessionRecord> {
     throw new Error(data.error || `Failed to kill session (HTTP ${res.status}).`);
   }
   return data.session;
+}
+
+export async function listChainPlans(): Promise<ChainPlan[]> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.listChainPlans();
+  }
+  try {
+    const res = await fetch('/api/lab/chain/plans', { signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      const data = (await res.json()) as { plans?: ChainPlan[] };
+      return Array.isArray(data.plans) ? data.plans : [];
+    }
+  } catch {
+    // Non-fatal
+  }
+  return [];
+}
+
+export async function proposeChainPlan(req: ChainProposeRequest): Promise<ChainPlan> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.proposeChainPlan(req);
+  }
+  const res = await fetch('/api/lab/chain/propose', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json().catch(() => ({}))) as { plan?: ChainPlan; error?: string };
+  if (!res.ok || !data.plan) {
+    throw new Error(data.error || `Failed to propose chain plan (HTTP ${res.status}).`);
+  }
+  return data.plan;
+}
+
+export async function approveChainStep(planId: string, stepId: string): Promise<ChainPlan> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.approveChainStep(planId, stepId);
+  }
+  const res = await fetch(
+    `/api/lab/chain/plans/${encodeURIComponent(planId)}/steps/${encodeURIComponent(stepId)}/approve`,
+    { method: 'POST' },
+  );
+  const data = (await res.json().catch(() => ({}))) as { plan?: ChainPlan; error?: string };
+  if (!res.ok || !data.plan) {
+    throw new Error(data.error || `Failed to approve step (HTTP ${res.status}).`);
+  }
+  return data.plan;
+}
+
+export async function rejectChainStep(planId: string, stepId: string): Promise<ChainPlan> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.rejectChainStep(planId, stepId);
+  }
+  const res = await fetch(
+    `/api/lab/chain/plans/${encodeURIComponent(planId)}/steps/${encodeURIComponent(stepId)}/reject`,
+    { method: 'POST' },
+  );
+  const data = (await res.json().catch(() => ({}))) as { plan?: ChainPlan; error?: string };
+  if (!res.ok || !data.plan) {
+    throw new Error(data.error || `Failed to reject step (HTTP ${res.status}).`);
+  }
+  return data.plan;
+}
+
+export async function executeChainStep(planId: string, stepId: string): Promise<ChainPlan> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.executeChainStep(planId, stepId);
+  }
+  const res = await fetch(
+    `/api/lab/chain/plans/${encodeURIComponent(planId)}/steps/${encodeURIComponent(stepId)}/execute`,
+    { method: 'POST' },
+  );
+  const data = (await res.json().catch(() => ({}))) as { plan?: ChainPlan; error?: string };
+  if (!res.ok || !data.plan) {
+    throw new Error(data.error || `Failed to execute step (HTTP ${res.status}).`);
+  }
+  return data.plan;
 }
 
 export function subscribeLabSession(

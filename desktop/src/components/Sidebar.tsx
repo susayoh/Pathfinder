@@ -4,13 +4,14 @@ import {
   BookOpen,
   Brain,
   History,
+  ListChecks,
   Network,
   Radar,
   SlidersHorizontal,
   Terminal,
 } from 'lucide-react';
 
-export type ViewId = 'setup' | 'live' | 'graph' | 'results' | 'lab' | 'brain' | 'history' | 'corpus';
+export type ViewId = 'setup' | 'live' | 'graph' | 'results' | 'lab' | 'chain' | 'brain' | 'history' | 'corpus';
 
 interface SidebarProps {
   activeView: ViewId;
@@ -30,6 +31,7 @@ const ITEMS: Array<{ id: ViewId; label: string; icon: typeof Radar }> = [
   { id: 'graph', label: 'Exploration Graph', icon: Network },
   { id: 'results', label: 'Results', icon: BarChart3 },
   { id: 'lab', label: 'Lab Session', icon: Terminal },
+  { id: 'chain', label: 'Chain Planner', icon: ListChecks },
   { id: 'brain', label: 'Brain', icon: Brain },
   { id: 'history', label: 'History', icon: History },
   { id: 'corpus', label: 'Corpus Browser', icon: BookOpen },
@@ -51,6 +53,7 @@ export function Sidebar({
     if (id === 'history') return String(historyCount);
     if (id === 'results') return String(findingsCount);
     if (id === 'lab') return labMode ? 'lab' : 'lock';
+    if (id === 'chain') return labMode ? 'lab' : 'lock';
     if (id === 'brain') return brainEnabled ? 'on' : 'off';
     if (id === 'live' && running) return 'live';
     return null;
