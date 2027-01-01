@@ -10,3 +10,9 @@ Thumbs.db
 !.env.example
 scope.local.yaml
 scope.local.json
+
+# AI Studio artifacts
+metadata.json
+server.ts
+artifacts/
+screenshots/
