@@ -45,7 +45,7 @@ export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: Results
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [promotedIds, setPromotedIds] = useState<Record<string, string>>({});
   const [severityFilter, setSeverityFilter] = useState<'all' | SeverityLevel>('all');
-  const [detailTab, setDetailTab] = useState<'findings' | 'coverage' | 'recon' | 'brain'>('findings');
+  const [detailTab, setDetailTab] = useState<'findings' | 'coverage' | 'recon' | 'brain' | 'lab'>('findings');
 
   const report = entry?.report ?? null;
 
@@ -280,6 +280,7 @@ export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: Results
               { id: 'coverage' as const, label: 'Coverage Matrix', count: report.coverageMatrix?.routes.length ?? 0 },
               { id: 'recon' as const, label: 'Network Recon', count: report.recon?.summary.openCount ?? 0 },
               { id: 'brain' as const, label: 'Brain Summary', count: report.brainSummary?.proposalsExecuted ?? 0 },
+              { id: 'lab' as const, label: 'Lab Sessions', count: report.labSessions?.length ?? 0 },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -761,6 +762,63 @@ export function ResultsView({ entry, onOpenBrainTab, onCorpusPromoted }: Results
                     </div>
                   )}
                 </>
+              )}
+            </div>
+          ) : detailTab === 'lab' ? (
+            <div className="space-y-4">
+              {!report.labSessions || report.labSessions.length === 0 ? (
+                <div className="py-10 text-center text-[13px] text-neutral-500">
+                  No lab sessions logged to this report yet. Open the Lab Session view in Lab / CTF mode and click Log to Report.
+                </div>
+              ) : (
+                report.labSessions.map((session) => (
+                  <div key={session.id} className="overflow-hidden rounded-md border border-[#242424] bg-[#0a0a0a]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242424] bg-[#101010] px-4 py-2.5 text-[12px]">
+                      <div className="flex flex-wrap items-center gap-2 font-mono">
+                        <span className="font-semibold text-neutral-100">{session.id}</span>
+                        <span className="text-neutral-600">·</span>
+                        <span className="text-neutral-300">{session.mode}</span>
+                        <span className="text-neutral-600">·</span>
+                        <span className="text-neutral-400">
+                          {session.scopedHost}:{session.boundPort ?? session.port}
+                        </span>
+                        {session.peerAddress && (
+                          <>
+                            <span className="text-neutral-600">·</span>
+                            <span className="text-neutral-500">peer {session.peerAddress}</span>
+                          </>
+                        )}
+                        <span className="rounded border border-[#2e2e2e] bg-[#161616] px-1.5 py-0.5 text-[10px] text-neutral-300">
+                          {session.terminationReason ?? session.status}
+                        </span>
+                      </div>
+                      <div className="font-mono text-[11px] tabular-nums text-neutral-500">
+                        {formatDurationMs(session.durationMs)} · {session.commandsSent} cmd · TX {session.bytesSent}B / RX {session.bytesReceived}B
+                      </div>
+                    </div>
+                    <div className="max-h-[260px] overflow-y-auto px-4 py-3 font-mono text-[11px] leading-relaxed">
+                      {session.entries.map((entry) => {
+                        const cls =
+                          entry.direction === 'tx'
+                            ? 'text-neutral-100'
+                            : entry.direction === 'rx'
+                              ? 'text-emerald-300'
+                              : entry.direction === 'error'
+                                ? 'text-red-300'
+                                : 'text-neutral-500';
+                        const marker =
+                          entry.direction === 'tx' ? '>' : entry.direction === 'rx' ? '<' : entry.direction === 'error' ? '!' : '*';
+                        return (
+                          <div key={entry.seq} className={`flex items-start gap-2 whitespace-pre-wrap break-all ${cls}`}>
+                            <span className="shrink-0 text-neutral-600">{entry.ts.slice(11, 23)}</span>
+                            <span className="w-3 shrink-0 text-neutral-500">{marker}</span>
+                            <span className="min-w-0 flex-1">{entry.text}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
               )}
             </div>
           ) : null}

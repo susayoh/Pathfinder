@@ -2,6 +2,7 @@ import type { BrainReportSummary } from '../brain/engine.js';
 import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
 import type { FollowUpResult } from '../followup/rules.js';
+import type { LabSessionRecord } from '../lab/types.js';
 import type { MemoryStoreSummary } from '../memory/store.js';
 import type { ReconReport } from '../recon/engine.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
@@ -158,6 +159,7 @@ export interface PathfinderReport {
   brainSummary?: BrainReportSummary;
   recon?: ReconReport;
   memorySummary?: MemoryStoreSummary;
+  labSessions?: LabSessionRecord[];
   workerCount?: number;
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];

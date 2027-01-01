@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type {
   BrainConnectionTestRequest,
   DesktopSettings,
+  LabSessionEvent,
+  LabSessionStartRequest,
   LiveRunEvent,
   PathfinderDesktopApi,
   PathfinderReport,
@@ -22,6 +24,16 @@ const api: PathfinderDesktopApi = {
     ipcRenderer.invoke('report:diff', current, previous),
   testBrainConnection: (req: BrainConnectionTestRequest) =>
     ipcRenderer.invoke('brain:test', req),
+  listLabSessions: () => ipcRenderer.invoke('lab:list'),
+  getLabSession: (id: string) => ipcRenderer.invoke('lab:get', id),
+  startLabSession: (req: LabSessionStartRequest) => ipcRenderer.invoke('lab:start', req),
+  sendLabCommand: (id: string, command: string) => ipcRenderer.invoke('lab:send', id, command),
+  killLabSession: (id: string) => ipcRenderer.invoke('lab:kill', id),
+  onLabSessionEvent: (callback: (event: LabSessionEvent) => void) => {
+    const listener = (_event: IpcRendererEvent, payload: LabSessionEvent) => callback(payload);
+    ipcRenderer.on('lab:event', listener);
+    return () => ipcRenderer.removeListener('lab:event', listener);
+  },
   onRunEvent: (callback: (event: LiveRunEvent) => void) => {
     const listener = (_event: IpcRendererEvent, payload: LiveRunEvent) => callback(payload);
     ipcRenderer.on('run:event', listener);

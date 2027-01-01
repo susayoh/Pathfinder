@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CorpusPayload,
   DesktopSettings,
+  LabSessionRecord,
   LiveRunEvent,
   PathfinderEvent,
   RunConfig,
@@ -12,6 +13,7 @@ import { BrainView } from './components/BrainView';
 import { CorpusView } from './components/CorpusView';
 import { GraphView } from './components/GraphView';
 import { HistoryView } from './components/HistoryView';
+import { LabSessionView } from './components/LabSessionView';
 import { LiveRunView } from './components/LiveRunView';
 import { ResultsView } from './components/ResultsView';
 import { SetupView } from './components/SetupView';
@@ -27,6 +29,7 @@ import {
   loadHistory,
   loadSettings,
   pickConfigFile,
+  saveLocalHistory,
   saveSettings,
 } from './lib/client';
 import { createFallbackCorpus, DEFAULT_DESKTOP_SETTINGS } from './lib/demo-data';
@@ -186,6 +189,30 @@ export function App() {
     [],
   );
 
+  const handleAttachLabSession = useCallback(
+    (session: LabSessionRecord) => {
+      setHistory((prev) => {
+        const targetId = selectedHistoryId || prev[0]?.id;
+        if (!targetId) return prev;
+        const next = prev.map((entry) => {
+          if (entry.id !== targetId) return entry;
+          const existing = entry.report.labSessions ?? [];
+          const updated = [session, ...existing.filter((s) => s.id !== session.id)];
+          return {
+            ...entry,
+            report: {
+              ...entry.report,
+              labSessions: updated,
+            },
+          };
+        });
+        saveLocalHistory(next);
+        return next;
+      });
+    },
+    [selectedHistoryId],
+  );
+
   const selectedEntry = history.find((h) => h.id === selectedHistoryId) ?? history[0] ?? null;
   const findingsCount = selectedEntry
     ? selectedEntry.report.misses.length + selectedEntry.report.falsePositives.length
@@ -198,6 +225,7 @@ export function App() {
         onSelect={setView}
         running={running}
         brainEnabled={settings.defaultConfig.brainEnabled}
+        labMode={settings.defaultConfig.targetMode === 'lab'}
         corpusCount={corpus.totalCases}
         historyCount={history.length}
         findingsCount={findingsCount}
@@ -253,6 +281,15 @@ export function App() {
               onCorpusPromoted={() => {
                 void loadCorpus().then(setCorpus);
               }}
+            />
+          )}
+
+          {view === 'lab' && (
+            <LabSessionView
+              config={settings.defaultConfig}
+              selectedReport={selectedEntry}
+              onAttachToReport={handleAttachLabSession}
+              onOpenSetup={() => setView('setup')}
             />
           )}
 

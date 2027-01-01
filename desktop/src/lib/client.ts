@@ -3,6 +3,9 @@ import type {
   BrainConnectionTestResult,
   CorpusPayload,
   DesktopSettings,
+  LabSessionEvent,
+  LabSessionRecord,
+  LabSessionStartRequest,
   LiveRunEvent,
   PathfinderReport,
   RegressionDiff,
@@ -106,7 +109,7 @@ export async function loadHistory(): Promise<RunHistoryEntry[]> {
   }
 }
 
-function saveLocalHistory(entries: RunHistoryEntry[]): RunHistoryEntry[] {
+export function saveLocalHistory(entries: RunHistoryEntry[]): RunHistoryEntry[] {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(entries.slice(0, 25)));
   } catch {
@@ -399,6 +402,93 @@ export async function promoteFindingToCorpus(candidate: {
     promotedCount: number;
     skippedDuplicates: number;
     totalPromotedInStore: number;
+  };
+}
+
+export async function listLabSessions(): Promise<LabSessionRecord[]> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.listLabSessions();
+  }
+  try {
+    const res = await fetch('/api/lab/sessions', { signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      const data = (await res.json()) as { sessions?: LabSessionRecord[] };
+      return Array.isArray(data.sessions) ? data.sessions : [];
+    }
+  } catch {
+    // Non-fatal
+  }
+  return [];
+}
+
+export async function startLabSession(req: LabSessionStartRequest): Promise<LabSessionRecord> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.startLabSession(req);
+  }
+  const res = await fetch('/api/lab/sessions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json().catch(() => ({}))) as { session?: LabSessionRecord; error?: string };
+  if (!res.ok || !data.session) {
+    throw new Error(data.error || `Failed to start lab session (HTTP ${res.status}).`);
+  }
+  return data.session;
+}
+
+export async function sendLabCommand(id: string, command: string): Promise<LabSessionRecord> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.sendLabCommand(id, command);
+  }
+  const res = await fetch(`/api/lab/sessions/${encodeURIComponent(id)}/send`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ command }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { session?: LabSessionRecord; error?: string };
+  if (!res.ok || !data.session) {
+    throw new Error(data.error || `Failed to send command (HTTP ${res.status}).`);
+  }
+  return data.session;
+}
+
+export async function killLabSession(id: string): Promise<LabSessionRecord> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.killLabSession(id);
+  }
+  const res = await fetch(`/api/lab/sessions/${encodeURIComponent(id)}/kill`, {
+    method: 'POST',
+  });
+  const data = (await res.json().catch(() => ({}))) as { session?: LabSessionRecord; error?: string };
+  if (!res.ok || !data.session) {
+    throw new Error(data.error || `Failed to kill session (HTTP ${res.status}).`);
+  }
+  return data.session;
+}
+
+export function subscribeLabSession(
+  id: string,
+  onEvent: (event: LabSessionEvent) => void,
+): () => void {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.onLabSessionEvent((event) => {
+      if (event.sessionId === id) onEvent(event);
+    });
+  }
+  const source = new EventSource(`/api/lab/sessions/${encodeURIComponent(id)}/stream`);
+  source.onmessage = (msg) => {
+    try {
+      const parsed = JSON.parse(msg.data) as LabSessionEvent;
+      if (parsed && parsed.sessionId === id) {
+        onEvent(parsed);
+      }
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  };
+  return () => {
+    source.close();
   };
 }
 

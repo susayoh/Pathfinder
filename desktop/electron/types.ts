@@ -288,6 +288,7 @@ export interface PathfinderReport {
   followUps?: FollowUpResult[];
   brainSummary?: BrainReportSummary;
   recon?: ReconReport;
+  labSessions?: LabSessionRecord[];
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];
   unexpectedStatuses: ExecutedCaseResult[];
@@ -814,6 +815,67 @@ export interface RunHistoryEntry {
   report: PathfinderReport;
 }
 
+export type LabSessionMode = 'connect' | 'listener';
+export type LabSessionStatus = 'idle' | 'connecting' | 'listening' | 'connected' | 'ended';
+export type LabSessionTerminationReason =
+  | 'remote-close'
+  | 'local-close'
+  | 'kill-switch'
+  | 'timeout'
+  | 'error'
+  | 'server-shutdown';
+export type LabSessionLogDirection = 'tx' | 'rx' | 'system' | 'error';
+
+export interface LabSessionLogEntry {
+  seq: number;
+  ts: string;
+  direction: LabSessionLogDirection;
+  text: string;
+  bytes?: number;
+}
+
+export interface LabSessionRecord {
+  id: string;
+  mode: LabSessionMode;
+  status: LabSessionStatus;
+  scopedHost: string;
+  target: string;
+  port: number;
+  boundPort?: number;
+  peerAddress?: string;
+  peerPort?: number;
+  ticket?: string;
+  timeoutSeconds: number;
+  startedAt: string;
+  connectedAt?: string;
+  endedAt?: string;
+  durationMs: number;
+  terminationReason?: LabSessionTerminationReason;
+  bytesSent: number;
+  bytesReceived: number;
+  commandsSent: number;
+  rejectedConnections: number;
+  entries: LabSessionLogEntry[];
+}
+
+export interface LabSessionStartRequest {
+  mode: LabSessionMode;
+  targetMode: TargetMode;
+  targetUrl: string;
+  authorizationConfirmed: boolean;
+  authorizationTicket?: string;
+  scopeFilePath?: string;
+  port: number;
+  timeoutSeconds?: number;
+}
+
+export interface LabSessionEvent {
+  type: 'state' | 'entry';
+  sessionId: string;
+  session: LabSessionRecord;
+  entry?: LabSessionLogEntry;
+}
+
 export interface DesktopSettings {
   pathfinderRepoPath: string;
   defaultConfig: RunConfig;
@@ -831,6 +893,12 @@ export interface PathfinderDesktopApi {
   clearHistory(): Promise<RunHistoryEntry[]>;
   diffReports(current: PathfinderReport, previous: PathfinderReport): Promise<RegressionDiff>;
   testBrainConnection(req: BrainConnectionTestRequest): Promise<BrainConnectionTestResult>;
+  listLabSessions(): Promise<LabSessionRecord[]>;
+  getLabSession(id: string): Promise<LabSessionRecord | null>;
+  startLabSession(req: LabSessionStartRequest): Promise<LabSessionRecord>;
+  sendLabCommand(id: string, command: string): Promise<LabSessionRecord>;
+  killLabSession(id: string): Promise<LabSessionRecord>;
+  onLabSessionEvent(callback: (event: LabSessionEvent) => void): () => void;
   onRunEvent(callback: (event: LiveRunEvent) => void): () => void;
 }
 

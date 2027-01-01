@@ -1,3 +1,4 @@
+import type { LabSessionRecord } from '../lab/types.js';
 import { renderReconReportSection } from '../recon/engine.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
 import type { PathfinderReport } from './types.js';
@@ -482,6 +483,32 @@ export function renderMarkdownReport(report: PathfinderReport): string {
           `| ${d.round} | \`${d.method} ${escapeCell(d.path)}\` | \`${d.reasonCode}\` | ${escapeCell(d.reason)} |`,
         );
       }
+      lines.push('');
+    }
+  }
+
+  if (report.labSessions && report.labSessions.length > 0) {
+    lines.push('## Lab Sessions');
+    lines.push('');
+    lines.push('| Session | Mode | Scoped Host | Port | Peer | Status | Termination | Duration | TX / RX | Commands |');
+    lines.push('| --- | --- | --- | ---: | --- | --- | --- | ---: | --- | ---: |');
+    for (const s of report.labSessions) {
+      const peer = s.peerAddress ? `${s.peerAddress}${s.peerPort ? `:${s.peerPort}` : ''}` : '—';
+      lines.push(
+        `| \`${escapeCell(s.id)}\` | \`${s.mode}\` | \`${escapeCell(s.scopedHost)}\` | ${s.boundPort ?? s.port} | \`${escapeCell(peer)}\` | \`${s.status}\` | \`${s.terminationReason ?? '—'}\` | ${s.durationMs}ms | ${s.bytesSent}B / ${s.bytesReceived}B | ${s.commandsSent} |`,
+      );
+    }
+    lines.push('');
+    for (const s of report.labSessions as LabSessionRecord[]) {
+      lines.push(`### Transcript: \`${escapeCell(s.id)}\``);
+      lines.push('');
+      lines.push('```text');
+      for (const e of s.entries) {
+        const time = e.ts.slice(11, 23);
+        const marker = e.direction === 'tx' ? '>' : e.direction === 'rx' ? '<' : e.direction === 'error' ? '!' : '*';
+        lines.push(`[${time}] ${marker} ${e.text}`);
+      }
+      lines.push('```');
       lines.push('');
     }
   }

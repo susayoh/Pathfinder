@@ -7,15 +7,17 @@ import {
   Network,
   Radar,
   SlidersHorizontal,
+  Terminal,
 } from 'lucide-react';
 
-export type ViewId = 'setup' | 'live' | 'graph' | 'results' | 'brain' | 'history' | 'corpus';
+export type ViewId = 'setup' | 'live' | 'graph' | 'results' | 'lab' | 'brain' | 'history' | 'corpus';
 
 interface SidebarProps {
   activeView: ViewId;
   onSelect: (view: ViewId) => void;
   running: boolean;
   brainEnabled: boolean;
+  labMode: boolean;
   corpusCount: number;
   historyCount: number;
   findingsCount: number;
@@ -27,6 +29,7 @@ const ITEMS: Array<{ id: ViewId; label: string; icon: typeof Radar }> = [
   { id: 'live', label: 'Live Run', icon: Activity },
   { id: 'graph', label: 'Exploration Graph', icon: Network },
   { id: 'results', label: 'Results', icon: BarChart3 },
+  { id: 'lab', label: 'Lab Session', icon: Terminal },
   { id: 'brain', label: 'Brain', icon: Brain },
   { id: 'history', label: 'History', icon: History },
   { id: 'corpus', label: 'Corpus Browser', icon: BookOpen },
@@ -37,6 +40,7 @@ export function Sidebar({
   onSelect,
   running,
   brainEnabled,
+  labMode,
   corpusCount,
   historyCount,
   findingsCount,
@@ -46,6 +50,7 @@ export function Sidebar({
     if (id === 'corpus') return String(corpusCount);
     if (id === 'history') return String(historyCount);
     if (id === 'results') return String(findingsCount);
+    if (id === 'lab') return labMode ? 'lab' : 'lock';
     if (id === 'brain') return brainEnabled ? 'on' : 'off';
     if (id === 'live' && running) return 'live';
     return null;

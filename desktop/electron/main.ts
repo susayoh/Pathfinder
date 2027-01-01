@@ -10,6 +10,8 @@ import {
   type BrainConnectionTestResult,
   type CorpusPayload,
   type DesktopSettings,
+  type LabSessionEvent,
+  type LabSessionStartRequest,
   type LiveRunEvent,
   type PathfinderEvent,
   type PathfinderReport,
@@ -64,6 +66,19 @@ const DEFAULT_SETTINGS: DesktopSettings = {
 
 let mainWindow: BrowserWindow | null = null;
 let activeChild: ChildProcess | null = null;
+let labManagerInstance: any = null;
+
+async function getLabManager(): Promise<any> {
+  if (labManagerInstance) return labManagerInstance;
+  const settings = loadSettings();
+  const lib = await importPathfinderLib(resolveEngineDir(settings));
+  const manager = new lib.LabSessionManager();
+  manager.on('session', (payload: LabSessionEvent) => {
+    mainWindow?.webContents.send('lab:event', payload);
+  });
+  labManagerInstance = manager;
+  return manager;
+}
 
 function userDataPath(...segments: string[]): string {
   return path.join(app.getPath('userData'), ...segments);
@@ -561,6 +576,26 @@ function registerIpc(): void {
       };
     }
   });
+  ipcMain.handle('lab:list', async () => {
+    const manager = await getLabManager();
+    return manager.listSessions();
+  });
+  ipcMain.handle('lab:get', async (_e, id: string) => {
+    const manager = await getLabManager();
+    return manager.getSession(id);
+  });
+  ipcMain.handle('lab:start', async (_e, req: LabSessionStartRequest) => {
+    const manager = await getLabManager();
+    return manager.startSession(req);
+  });
+  ipcMain.handle('lab:send', async (_e, id: string, command: string) => {
+    const manager = await getLabManager();
+    return manager.sendCommand(id, command);
+  });
+  ipcMain.handle('lab:kill', async (_e, id: string) => {
+    const manager = await getLabManager();
+    return manager.killSession(id, 'kill-switch');
+  });
 }
 
 void app.whenReady().then(() => {
@@ -573,6 +608,7 @@ void app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   if (activeChild && !activeChild.killed) activeChild.kill('SIGTERM');
+  if (labManagerInstance) labManagerInstance.shutdownAll();
 });
 
 app.on('window-all-closed', () => {
