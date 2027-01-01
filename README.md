@@ -342,9 +342,19 @@ npm run typecheck
 npm run build
 
 # Launch as an Electron desktop app
-npm install -D electron
 npm run electron:start
+
+# Package unpacked directory build (desktop/release/)
+npm run package
+
+# Build Windows portable executable + NSIS installer (desktop/release/)
+# Outputs:
+#   desktop/release/Pathfinder-Portable-<version>.exe
+#   desktop/release/Pathfinder-Setup-<version>.exe
+npm run dist:win
 ```
+
+Packaged builds bundle the Pathfinder core engine (`dist/`, `corpus/`, `data/`, and runtime dependencies `yaml` and `zod`) under `resources/pathfinder/` via `extraResources`, and spawn the CLI using `ELECTRON_RUN_AS_NODE=1` so no separate Node.js installation is required at runtime.
 
 ---
 

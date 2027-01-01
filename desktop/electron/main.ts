@@ -19,8 +19,15 @@ import {
   type TestCategory,
 } from './types';
 
+function defaultRepoPath(): string {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'pathfinder');
+  }
+  return path.resolve(__dirname, '..', '..');
+}
+
 const DEFAULT_SETTINGS: DesktopSettings = {
-  pathfinderRepoPath: path.resolve(__dirname, '..', '..'),
+  pathfinderRepoPath: defaultRepoPath(),
   defaultConfig: {
     mode: 'demo',
     targetUrl: 'http://127.0.0.1:8080',
@@ -67,13 +74,26 @@ function historyDirPath(): string {
   return userDataPath('history');
 }
 
+function resolveEngineDir(settings?: DesktopSettings): string {
+  const s = settings ?? loadSettings();
+  const bundled = app.isPackaged ? path.join(process.resourcesPath, 'pathfinder') : undefined;
+  const candidate = s.pathfinderRepoPath ? path.resolve(s.pathfinderRepoPath) : defaultRepoPath();
+  if (fs.existsSync(path.join(candidate, 'dist', 'cli.js'))) {
+    return candidate;
+  }
+  if (bundled && fs.existsSync(path.join(bundled, 'dist', 'cli.js'))) {
+    return bundled;
+  }
+  return bundled ?? candidate;
+}
+
 function loadSettings(): DesktopSettings {
   try {
     const file = settingsFilePath();
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<DesktopSettings>;
       return {
-        pathfinderRepoPath: parsed.pathfinderRepoPath || DEFAULT_SETTINGS.pathfinderRepoPath,
+        pathfinderRepoPath: parsed.pathfinderRepoPath || defaultRepoPath(),
         defaultConfig: {
           ...DEFAULT_SETTINGS.defaultConfig,
           ...(parsed.defaultConfig ?? {}),
@@ -83,7 +103,10 @@ function loadSettings(): DesktopSettings {
   } catch {
     // Fall back to defaults
   }
-  return structuredClone(DEFAULT_SETTINGS);
+  return structuredClone({
+    ...DEFAULT_SETTINGS,
+    pathfinderRepoPath: defaultRepoPath(),
+  });
 }
 
 function saveSettings(settings: DesktopSettings): DesktopSettings {
@@ -129,7 +152,7 @@ async function importPathfinderLib(repoDir: string): Promise<any> {
 
 async function loadCorpusFromRepo(): Promise<CorpusPayload> {
   const settings = loadSettings();
-  const repoDir = path.resolve(settings.pathfinderRepoPath);
+  const repoDir = resolveEngineDir(settings);
   const lib = await importPathfinderLib(repoDir);
   const loaded = lib.loadCorpus(path.join(repoDir, 'corpus'));
   const report = lib.analyzeCorpus(loaded);
@@ -151,7 +174,7 @@ async function loadCorpusFromRepo(): Promise<CorpusPayload> {
 
 async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
   const settings = loadSettings();
-  const repoDir = path.resolve(settings.pathfinderRepoPath);
+  const repoDir = resolveEngineDir(settings);
   const cliPath = path.join(repoDir, 'dist', 'cli.js');
   if (!fs.existsSync(cliPath)) {
     throw new Error(`Pathfinder CLI not found at ${cliPath}. Run "npm run build" in the Pathfinder repo.`);
@@ -247,6 +270,7 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(process.execPath, [cliPath, ...args], {
       cwd: repoDir,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeChild = child;
@@ -416,14 +440,22 @@ async function runCliProcess(config: RunConfig): Promise<RunHistoryEntry> {
   return entry;
 }
 
+function resolveWindowIcon(): string | undefined {
+  const iconName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const candidate = path.resolve(__dirname, '..', 'build', iconName);
+  return fs.existsSync(candidate) ? candidate : undefined;
+}
+
 function createWindow(): void {
+  const icon = resolveWindowIcon();
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1080,
     minHeight: 700,
     backgroundColor: '#0A0A0A',
-    title: 'Pathfinder — WAF Regression Harness',
+    title: `Pathfinder v${app.getVersion()} — WAF Regression Harness`,
+    ...(icon ? { icon } : {}),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -484,12 +516,12 @@ function registerIpc(): void {
   });
   ipcMain.handle('report:diff', async (_e, current: PathfinderReport, previous: PathfinderReport) => {
     const settings = loadSettings();
-    const lib = await importPathfinderLib(path.resolve(settings.pathfinderRepoPath));
+    const lib = await importPathfinderLib(resolveEngineDir(settings));
     return lib.diffReports(current, previous) as RegressionDiff;
   });
   ipcMain.handle('brain:test', async (_e, req: BrainConnectionTestRequest): Promise<BrainConnectionTestResult> => {
     const settings = loadSettings();
-    const lib = await importPathfinderLib(path.resolve(settings.pathfinderRepoPath));
+    const lib = await importPathfinderLib(resolveEngineDir(settings));
     try {
       const cfg = lib.resolveBrainConfig({
         preset: req.provider || 'ollama',
