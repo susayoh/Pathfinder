@@ -14,13 +14,24 @@ export class AsyncRateLimiter {
   }
 
   public async acquire(): Promise<void> {
-    if (this.minIntervalMs === 0) return;
     const now = Date.now();
+    if (this.minIntervalMs === 0 && now >= this.nextSlotMs) return;
     const scheduledAt = Math.max(now, this.nextSlotMs);
     this.nextSlotMs = scheduledAt + this.minIntervalMs;
     const waitMs = scheduledAt - now;
     if (waitMs > 0) {
       await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+
+  /**
+   * Delays subsequent acquisitions across all workers (e.g. after HTTP 429 or ban detection).
+   */
+  public backoff(delayMs: number): void {
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+    const target = Date.now() + delayMs;
+    if (target > this.nextSlotMs) {
+      this.nextSlotMs = target;
     }
   }
 }

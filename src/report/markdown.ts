@@ -34,7 +34,10 @@ function renderCaseDetails(title: string, items: ExecutedCaseResult[], headingLe
   lines.push(`${headingLevel} ${title} (${items.length})`);
   lines.push('');
   for (const item of items) {
-    lines.push(`- **${escapeCell(item.id)}** — ${escapeCell(item.name)} (\`${item.category}\`, variation: \`${item.variationId}\`, HTTP ${item.statusCode ?? 'ERR'})`);
+    const flipBadge = item.retry?.flippedByChain
+      ? ` · **FLIPPED by \`${escapeCell(item.retry.flippedByChain)}\`**`
+      : '';
+    lines.push(`- **${escapeCell(item.id)}** — ${escapeCell(item.name)} (\`${item.category}\`, variation: \`${item.variationId}\`, HTTP ${item.statusCode ?? 'ERR'})${flipBadge}`);
     lines.push(`  - Reason: ${escapeCell(item.reason)}`);
     lines.push(`  - Notes: ${escapeCell(item.notes)}`);
     lines.push('');
@@ -44,6 +47,29 @@ function renderCaseDetails(title: string, items: ExecutedCaseResult[], headingLe
     }
     lines.push('  ```');
     lines.push('');
+    if (item.retry) {
+      const r = item.retry;
+      lines.push(
+        `  - **Transform Retries:** ${r.attemptsSent}/${r.budget} sent, ${r.dedupedCandidates} deduped, stopped: \`${r.stoppedReason}\`` +
+          (r.backoffMs !== undefined ? `, backoff: ${r.backoffMs} ms` : ''),
+      );
+      if (r.flippedByChain) {
+        lines.push(
+          `  - **Verdict Flipped:** \`${item.actualOutcome}\` → \`${r.flippedOutcome ?? 'unknown'}\` via **\`${escapeCell(r.flippedByChain)}\`** (HTTP ${r.flippedStatusCode ?? 'ERR'})`,
+        );
+      }
+      if (r.attempts.length > 0) {
+        lines.push('');
+        lines.push('  | # | Chain | Len | Status | Outcome | Flipped |');
+        lines.push('  | ---: | --- | ---: | ---: | --- | --- |');
+        r.attempts.forEach((a, idx) => {
+          lines.push(
+            `  | ${idx + 1} | \`${escapeCell(a.chainId)}\` | ${a.chainLength} | ${a.statusCode ?? 'ERR'} | \`${a.actualOutcome}\` | ${a.verdictFlipped ? '**YES**' : 'no'} |`,
+          );
+        });
+        lines.push('');
+      }
+    }
   }
   return lines;
 }
@@ -123,6 +149,32 @@ export function renderMarkdownReport(report: PathfinderReport): string {
     );
   }
   lines.push('');
+
+  if (report.retrySummary) {
+    const rs = report.retrySummary;
+    lines.push('## Transform Retry Analysis');
+    lines.push('');
+    lines.push('| Metric | Value |');
+    lines.push('| --- | ---: |');
+    lines.push(`| Cases Retried | ${rs.casesRetried} |`);
+    lines.push(`| Verdicts Flipped | ${rs.verdictsFlipped} |`);
+    lines.push(`| Total Retry Attempts Sent | ${rs.totalAttempts} |`);
+    lines.push(`| Deduplicated Candidates | ${rs.totalDeduped} |`);
+    lines.push(`| Stopped on 429 / Ban | ${rs.stoppedForRateLimit} |`);
+    lines.push('');
+    if (rs.flippedCases.length > 0) {
+      lines.push('### Transform Chains That Flipped Verdicts');
+      lines.push('');
+      lines.push('| Case ID | Category | Transition | Winning Chain | HTTP Status | Attempts |');
+      lines.push('| --- | --- | --- | --- | ---: | ---: |');
+      for (const f of rs.flippedCases) {
+        lines.push(
+          `| \`${escapeCell(f.id)}\` | \`${f.category}\` | \`${f.initialOutcome}\` → \`${f.flippedOutcome}\` | **\`${escapeCell(f.flippedByChain)}\`** | ${f.flippedStatusCode ?? 'ERR'} | ${f.attemptsSent} |`,
+        );
+      }
+      lines.push('');
+    }
+  }
 
   if (report.coverage) {
     const cov = report.coverage;

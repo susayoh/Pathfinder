@@ -78,6 +78,26 @@ export interface RegressionDiff {
   hasRegression: boolean;
 }
 
+export interface FlippedCaseSummary {
+  id: string;
+  baseCaseId: string;
+  category: TestCategory;
+  initialOutcome: ExecutedCaseResult['actualOutcome'];
+  flippedOutcome: ExecutedCaseResult['actualOutcome'];
+  flippedByChain: string;
+  flippedStatusCode?: number;
+  attemptsSent: number;
+}
+
+export interface ReportRetrySummary {
+  casesRetried: number;
+  verdictsFlipped: number;
+  totalAttempts: number;
+  totalDeduped: number;
+  stoppedForRateLimit: number;
+  flippedCases: FlippedCaseSummary[];
+}
+
 export interface PathfinderReport {
   schemaVersion: string;
   tool: string;
@@ -89,6 +109,7 @@ export interface PathfinderReport {
   summary: ReportSummary;
   byCategory: CategoryMetrics[];
   byVariation: VariationMetrics[];
+  retrySummary?: ReportRetrySummary;
   coverage?: CoverageSummary;
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];

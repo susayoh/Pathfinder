@@ -169,7 +169,7 @@ export function serializeBaseRequest(tc: TestCase): ResolvedRequest {
   };
 }
 
-function requestFingerprint(req: ResolvedRequest): string {
+export function requestFingerprint(req: ResolvedRequest): string {
   return JSON.stringify({
     m: req.method,
     p: req.rawPath,

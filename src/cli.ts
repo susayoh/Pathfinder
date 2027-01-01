@@ -39,6 +39,9 @@ const VALUE_FLAGS = new Set([
   'min-block-rate',
   'max-false-positives',
   'regression-tolerance',
+  'retry-budget',
+  'retry-max-chain',
+  'retry-backoff-ms',
 ]);
 
 function defaultCorpusDir(): string {
@@ -153,6 +156,11 @@ Core Options (run):
   --timeout-ms <n>                Per-request timeout in ms (default: 5000)
   --dry-run                       Validate and print planned requests without sending traffic
   --use-xff                       Send RFC 5737 X-Forwarded-For per case (for local trustProxy=true testing)
+  --retry-with-transforms         Retry unexpected verdicts with composable transform chains (off by default)
+  --no-retry-with-transforms      Explicitly disable retry-with-transforms
+  --retry-budget <n>              Max transform retry requests per failing case (default: 20)
+  --retry-max-chain <n>           Max transform chain length for retries (default: 3)
+  --retry-backoff-ms <n>          Base backoff delay in ms on 429/ban during retries (default: 500)
 
 Safety Options:
   --scope <path>                  Ownership scope JSON/YAML file (required for non-localhost targets)
@@ -204,6 +212,18 @@ function printSummaryTable(report: PathfinderReport): void {
     process.stdout.write(
       `  ${c.category.padEnd(22)} total=${String(c.total).padStart(4)}  blocked=${String(c.blocked).padStart(4)}  missed=${String(c.missed).padStart(3)}  fp=${String(c.falsePositives).padStart(2)}  ${rate}\n`,
     );
+  }
+  if (report.retrySummary) {
+    const rs = report.retrySummary;
+    process.stdout.write(
+      `\nTransform Retries: ${rs.casesRetried} case(s) retried | ${rs.verdictsFlipped} verdict(s) flipped | ` +
+        `${rs.totalAttempts} attempt(s) sent | ${rs.totalDeduped} deduped | ${rs.stoppedForRateLimit} stopped (429/ban)\n`,
+    );
+    for (const f of rs.flippedCases) {
+      process.stdout.write(
+        `  FLIP ${f.id}: ${f.initialOutcome} -> ${f.flippedOutcome} via ${f.flippedByChain} (HTTP ${f.flippedStatusCode ?? 'ERR'}, ${f.attemptsSent} attempt(s))\n`,
+      );
+    }
   }
   if (report.coverage) {
     const cov = report.coverage;
@@ -383,6 +403,21 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     maxPerCase: parseNumberFlag(parsed, 'max-variations'),
   });
 
+  const retryWithTransforms =
+    parsed.booleans.has('retry-with-transforms') && !parsed.booleans.has('no-retry-with-transforms');
+  const retryBudget = parseNumberFlag(parsed, 'retry-budget', 20);
+  const retryMaxChainLength = parseNumberFlag(parsed, 'retry-max-chain', 3);
+  const retryBackoffMs = parseNumberFlag(parsed, 'retry-backoff-ms', 500);
+  if (retryBudget !== undefined && (!Number.isInteger(retryBudget) || retryBudget < 1)) {
+    throw new Error(`Flag "--retry-budget" must be a positive integer, got "${retryBudget}".`);
+  }
+  if (retryMaxChainLength !== undefined && (!Number.isInteger(retryMaxChainLength) || retryMaxChainLength < 1)) {
+    throw new Error(`Flag "--retry-max-chain" must be a positive integer, got "${retryMaxChainLength}".`);
+  }
+  if (retryBackoffMs !== undefined && retryBackoffMs < 0) {
+    throw new Error(`Flag "--retry-backoff-ms" must be >= 0, got "${retryBackoffMs}".`);
+  }
+
   const execution = await runTestCases(expanded, {
     targetUrl,
     safety: { scope, hardAllowlist },
@@ -391,6 +426,10 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     timeoutMs: parseNumberFlag(parsed, 'timeout-ms', 5000),
     dryRun,
     useXff,
+    retryWithTransforms,
+    retryBudget,
+    retryMaxChainLength,
+    retryBackoffMs,
     verdictOptions: {
       treat429AsBlocked: parsed.booleans.has('allow-429-as-blocked'),
       allow404AsAllowed: !parsed.booleans.has('strict-404'),

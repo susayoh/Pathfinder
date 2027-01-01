@@ -1,9 +1,56 @@
 import type { RawHeader, TestCategory, Verdict } from '../corpus/schema.js';
-import type { ExpandedTestCase, ResolvedRequest } from '../variations/generator.js';
-import { sendRequest } from './http-client.js';
+import {
+  DEFAULT_RETRY_BUDGET,
+  DEFAULT_RETRY_MAX_CHAIN_LENGTH,
+  generateRetryCandidates,
+  requestFingerprint,
+  type ExpandedTestCase,
+  type ResolvedRequest,
+} from '../variations/index.js';
+import { sendRequest, type HttpSendResult } from './http-client.js';
 import { AsyncRateLimiter } from './rate-limiter.js';
 import { enforceTargetSafety, type TargetSafetyOptions, type VerifiedTarget } from './safety.js';
 import { evaluateVerdict, type ActualOutcome, type FailureKind, type VerdictOptions } from './verdict.js';
+
+export interface TransformRetryAttempt {
+  chainId: string;
+  chainLabel: string;
+  chainLength: number;
+  actualOutcome: ActualOutcome;
+  passed: boolean;
+  failureKind: FailureKind;
+  statusCode?: number;
+  latencyMs: number;
+  reason: string;
+  verdictFlipped: boolean;
+  request: {
+    method: ResolvedRequest['method'];
+    rawPath: string;
+    headers: RawHeader[];
+    body?: string;
+    transport: ResolvedRequest['transport'];
+  };
+}
+
+export type RetryStopReason =
+  | 'verdict-flipped'
+  | 'budget-exhausted'
+  | 'candidates-exhausted'
+  | 'rate-limited'
+  | 'error';
+
+export interface RetrySummary {
+  enabled: boolean;
+  budget: number;
+  attemptsSent: number;
+  dedupedCandidates: number;
+  stoppedReason: RetryStopReason;
+  flippedByChain: string | null;
+  flippedStatusCode?: number;
+  flippedOutcome?: ActualOutcome;
+  backoffMs?: number;
+  attempts: TransformRetryAttempt[];
+}
 
 export interface ExecutedCaseResult {
   id: string;
@@ -30,6 +77,7 @@ export interface ExecutedCaseResult {
   };
   responseHeaders?: Record<string, string>;
   bodyPreview?: string;
+  retry?: RetrySummary;
 }
 
 export interface RunnerOptions {
@@ -45,6 +93,17 @@ export interface RunnerOptions {
    * and per-IP rate limits do not interfere across regression cases.
    */
   useXff?: boolean;
+  /**
+   * When true, retries any test case with an unexpected verdict (miss or false positive)
+   * using composable transform chains up to `retryBudget`. Off by default.
+   */
+  retryWithTransforms?: boolean;
+  /** Maximum transform retry requests sent per failing test case (default: 20). */
+  retryBudget?: number;
+  /** Maximum number of transforms composed in a retry chain (default: 3). */
+  retryMaxChainLength?: number;
+  /** Base backoff delay in ms when HTTP 429 or WAF ban is detected during retries (default: 500). */
+  retryBackoffMs?: number;
   verdictOptions?: VerdictOptions;
   onProgress?: (completed: number, total: number, latest: ExecutedCaseResult) => void;
 }
@@ -56,6 +115,39 @@ export interface RunExecutionOutput {
   finishedAt: string;
   durationMs: number;
   results: ExecutedCaseResult[];
+}
+
+const BAN_BODY_RE = /rate[- ]?limit|too many requests|temporarily banned|ip banned|blocked due to repeated/i;
+
+/**
+ * Detects HTTP 429 or explicit WAF temporary-ban signals so retries halt and back off.
+ */
+export function isRateLimitOrBanResponse(
+  response: Pick<HttpSendResult, 'statusCode' | 'headers' | 'bodyPreview'>,
+): boolean {
+  if (response.statusCode === 429) return true;
+  if (response.statusCode === 403) {
+    if (response.headers['retry-after']) return true;
+    if (BAN_BODY_RE.test(response.bodyPreview)) return true;
+  }
+  return false;
+}
+
+function computeBackoffMs(
+  response: Pick<HttpSendResult, 'headers'>,
+  baseBackoffMs: number,
+  rateLimitHits: number,
+): number {
+  const maxBackoffMs = Math.max(baseBackoffMs, 5000);
+  const retryAfterRaw = response.headers['retry-after'];
+  if (retryAfterRaw) {
+    const parsedSeconds = Number(retryAfterRaw.trim());
+    if (Number.isFinite(parsedSeconds) && parsedSeconds >= 0) {
+      return Math.min(maxBackoffMs, Math.max(baseBackoffMs, Math.round(parsedSeconds * 1000)));
+    }
+  }
+  const exp = Math.min(rateLimitHits - 1, 4);
+  return Math.min(maxBackoffMs, Math.round(baseBackoffMs * 2 ** Math.max(0, exp)));
 }
 
 function docIpForIndex(index: number): string {
@@ -81,6 +173,10 @@ export async function runTestCases(
   const concurrency = Math.max(1, Math.min(32, options.concurrency ?? 4));
   const rateLimitRps = options.rateLimitRps ?? 25;
   const timeoutMs = options.timeoutMs ?? 5000;
+  const retryEnabled = options.retryWithTransforms === true;
+  const retryBudget = Math.max(0, Math.floor(options.retryBudget ?? DEFAULT_RETRY_BUDGET));
+  const retryMaxChainLength = Math.max(1, Math.floor(options.retryMaxChainLength ?? DEFAULT_RETRY_MAX_CHAIN_LENGTH));
+  const retryBackoffMs = Math.max(0, Math.floor(options.retryBackoffMs ?? 500));
 
   if (dryRun) {
     const results: ExecutedCaseResult[] = cases.map((tc, idx) => {
@@ -125,10 +221,136 @@ export async function runTestCases(
     };
   }
 
+  // Track already-planned wire fingerprints per base case so retries never re-send identical requests.
+  const sentFingerprintsByBaseCase = new Map<string, Set<string>>();
+  if (retryEnabled) {
+    for (const tc of cases) {
+      const set = sentFingerprintsByBaseCase.get(tc.baseCase.id) ?? new Set<string>();
+      set.add(requestFingerprint(tc.request));
+      sentFingerprintsByBaseCase.set(tc.baseCase.id, set);
+    }
+  }
+
   const limiter = new AsyncRateLimiter(rateLimitRps);
   const results = new Array<ExecutedCaseResult>(cases.length);
   let nextIndex = 0;
   let completed = 0;
+  let rateLimitHits = 0;
+  let xffCursor = cases.length;
+
+  async function runRetriesForCase(
+    tc: ExpandedTestCase,
+    initialOutcome: ActualOutcome,
+    extraHeadersBase: RawHeader[],
+  ): Promise<RetrySummary> {
+    const knownFingerprints = new Set<string>(sentFingerprintsByBaseCase.get(tc.baseCase.id));
+    knownFingerprints.add(requestFingerprint(tc.request));
+
+    const plan = generateRetryCandidates(tc.baseCase, {
+      budget: retryBudget,
+      maxChainLength: retryMaxChainLength,
+      seenFingerprints: knownFingerprints,
+    });
+
+    const attempts: TransformRetryAttempt[] = [];
+    let stoppedReason: RetryStopReason =
+      plan.candidates.length >= retryBudget ? 'budget-exhausted' : 'candidates-exhausted';
+    let flippedByChain: string | null = null;
+    let flippedStatusCode: number | undefined;
+    let flippedOutcome: ActualOutcome | undefined;
+    let appliedBackoffMs: number | undefined;
+
+    for (const candidate of plan.candidates) {
+      await limiter.acquire();
+
+      const retryExtraHeaders: RawHeader[] = options.useXff
+        ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
+        : extraHeadersBase;
+
+      const response = await sendRequest(target, candidate.request, {
+        timeoutMs,
+        extraHeaders: retryExtraHeaders.length > 0 ? retryExtraHeaders : undefined,
+      });
+
+      const finalHeaders =
+        options.useXff && !candidate.request.headers.some((h) => h.name.toLowerCase() === 'x-forwarded-for')
+          ? [...candidate.request.headers, ...retryExtraHeaders]
+          : [...candidate.request.headers];
+
+      const isBan = isRateLimitOrBanResponse(response);
+      const retryVerdict = evaluateVerdict(
+        tc.baseCase,
+        {
+          statusCode: response.statusCode,
+          error: response.error,
+          timedOut: response.timedOut,
+        },
+        options.verdictOptions,
+      );
+
+      const flipped =
+        !isBan &&
+        retryVerdict.passed &&
+        ((initialOutcome === 'allowed' && retryVerdict.actualOutcome === 'blocked') ||
+          (initialOutcome === 'blocked' && retryVerdict.actualOutcome === 'allowed'));
+
+      attempts.push({
+        chainId: candidate.chainId,
+        chainLabel: candidate.chainLabel,
+        chainLength: candidate.chainLength,
+        actualOutcome: isBan ? 'rate-limited' : retryVerdict.actualOutcome,
+        passed: isBan ? false : retryVerdict.passed,
+        failureKind: isBan ? 'rate-limited' : retryVerdict.failureKind,
+        statusCode: response.statusCode,
+        latencyMs: response.latencyMs,
+        reason: isBan
+          ? `Rate-limited or temporarily banned (HTTP ${response.statusCode ?? 'ERR'}); stopped retries and backed off.`
+          : retryVerdict.reason,
+        verdictFlipped: flipped,
+        request: {
+          method: candidate.request.method,
+          rawPath: candidate.request.rawPath,
+          headers: finalHeaders,
+          body: candidate.request.body,
+          transport: candidate.request.transport,
+        },
+      });
+
+      if (isBan) {
+        rateLimitHits += 1;
+        appliedBackoffMs = computeBackoffMs(response, retryBackoffMs, rateLimitHits);
+        limiter.backoff(appliedBackoffMs);
+        stoppedReason = 'rate-limited';
+        break;
+      }
+
+      if (retryVerdict.failureKind === 'network-error' || retryVerdict.failureKind === 'timeout') {
+        stoppedReason = 'error';
+        break;
+      }
+
+      if (flipped) {
+        flippedByChain = candidate.chainId;
+        flippedStatusCode = response.statusCode;
+        flippedOutcome = retryVerdict.actualOutcome;
+        stoppedReason = 'verdict-flipped';
+        break;
+      }
+    }
+
+    return {
+      enabled: true,
+      budget: retryBudget,
+      attemptsSent: attempts.length,
+      dedupedCandidates: plan.dedupedCount,
+      stoppedReason,
+      flippedByChain,
+      flippedStatusCode,
+      flippedOutcome,
+      backoffMs: appliedBackoffMs,
+      attempts,
+    };
+  }
 
   async function worker(): Promise<void> {
     while (true) {
@@ -159,10 +381,26 @@ export async function runTestCases(
         options.verdictOptions,
       );
 
+      if (isRateLimitOrBanResponse(response)) {
+        rateLimitHits += 1;
+        limiter.backoff(computeBackoffMs(response, retryBackoffMs, rateLimitHits));
+      }
+
       const finalHeaders =
         options.useXff && !tc.request.headers.some((h) => h.name.toLowerCase() === 'x-forwarded-for')
           ? [...tc.request.headers, ...extraHeaders]
           : [...tc.request.headers];
+
+      const shouldRetry =
+        retryEnabled &&
+        retryBudget > 0 &&
+        !isRateLimitOrBanResponse(response) &&
+        (verdict.failureKind === 'miss' || verdict.failureKind === 'false-positive');
+
+      let retrySummary: RetrySummary | undefined;
+      if (shouldRetry) {
+        retrySummary = await runRetriesForCase(tc, verdict.actualOutcome, extraHeaders);
+      }
 
       const item: ExecutedCaseResult = {
         id: tc.id,
@@ -189,6 +427,7 @@ export async function runTestCases(
         },
         responseHeaders: response.headers,
         bodyPreview: response.bodyPreview.slice(0, 256),
+        retry: retrySummary,
       };
 
       results[idx] = item;

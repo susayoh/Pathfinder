@@ -1,7 +1,13 @@
 import type { TestCategory } from '../corpus/schema.js';
 import type { CoverageSummary } from '../coverage/mapper.js';
 import type { ExecutedCaseResult, RunExecutionOutput } from '../runner/runner.js';
-import type { CategoryMetrics, PathfinderReport, VariationMetrics } from './types.js';
+import type {
+  CategoryMetrics,
+  FlippedCaseSummary,
+  PathfinderReport,
+  ReportRetrySummary,
+  VariationMetrics,
+} from './types.js';
 
 function roundPct(num: number, den: number): number | null {
   if (den === 0) return null;
@@ -116,6 +122,43 @@ export function buildReport(
       };
     });
 
+  const retriedResults = results.filter((r) => r.retry !== undefined);
+  let retrySummary: ReportRetrySummary | undefined;
+  if (retriedResults.length > 0) {
+    const flippedCases: FlippedCaseSummary[] = [];
+    let totalAttempts = 0;
+    let totalDeduped = 0;
+    let stoppedForRateLimit = 0;
+
+    for (const r of retriedResults) {
+      const retry = r.retry!;
+      totalAttempts += retry.attemptsSent;
+      totalDeduped += retry.dedupedCandidates;
+      if (retry.stoppedReason === 'rate-limited') stoppedForRateLimit += 1;
+      if (retry.flippedByChain && retry.flippedOutcome) {
+        flippedCases.push({
+          id: r.id,
+          baseCaseId: r.baseCaseId,
+          category: r.category,
+          initialOutcome: r.actualOutcome,
+          flippedOutcome: retry.flippedOutcome,
+          flippedByChain: retry.flippedByChain,
+          flippedStatusCode: retry.flippedStatusCode,
+          attemptsSent: retry.attemptsSent,
+        });
+      }
+    }
+
+    retrySummary = {
+      casesRetried: retriedResults.length,
+      verdictsFlipped: flippedCases.length,
+      totalAttempts,
+      totalDeduped,
+      stoppedForRateLimit,
+      flippedCases,
+    };
+  }
+
   return {
     schemaVersion: '1.0.0',
     tool: 'pathfinder',
@@ -145,6 +188,7 @@ export function buildReport(
     },
     byCategory,
     byVariation,
+    retrySummary,
     coverage: options.coverage,
     misses,
     falsePositives,

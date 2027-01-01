@@ -20,6 +20,7 @@
   - `sensitive-file-probes` — Exposure probes (`/.env`, `/.git/config`, `/wp-admin`, `/phpmyadmin`, etc.) and scanner User-Agents
   - `clean` — Legitimate searches (including SQL-adjacent prose & apostrophes), form submissions, multilingual Unicode & emoji, code snippets (TypeScript, Python, CSS, Go, JSON, Rust, SQL docs), math expressions, JWT/base64 cursors, static assets
 - **Composable Input Variation Generator** — Transforms each targeted input surface using single/double URL encoding, alternating case, tab/SQL-comment whitespace alternatives, Unicode fullwidth (NFKC), zero-width character insertion, HTML hex entities, and custom `+`-composed pipelines (e.g. `case-toggle+url-encode`). Deduplicates identical wire requests and protects unrelated fields.
+- **Retry-with-Transforms (Opt-In)** — When enabled with `--retry-with-transforms`, any case returning an unexpected verdict (miss or false positive) is automatically retried with deduplicated transform chains of increasing length up to `--retry-budget` (default `20`), respecting rate limits, stopping immediately with backoff on HTTP `429`/ban signals, and highlighting chains that flipped the verdict in JSON/Markdown reports.
 - **Safety-Enforced Runner** — Defaults to `http://127.0.0.1:8080`, supports configurable concurrency, async RPS rate limiting, dry-run mode, raw HTTP/1.1 socket framing tests, and optional RFC 5737 `X-Forwarded-For` rotation for local `trustProxy: true` WAF runs.
   - Refuses non-localhost targets with exit code `2` unless **both** an unexpired ownership scope file (`ownershipConfirmed: true`, exact host/scheme/port, no wildcards) **and** a matching `--allow-host <host>` hard allowlist entry are provided.
   - Separates HTTP `429` rate-limit responses from WAF blocks so throttling never inflates block rates.
@@ -90,6 +91,23 @@ Validate target safety, corpus loading, variation expansion, and request seriali
 ```bash
 node dist/cli.js run --target http://127.0.0.1:8080 --dry-run
 ```
+
+### Retry-with-Transforms
+
+Retry unexpected verdicts (`miss` or `false-positive`) automatically using composable transform chains of increasing length (disabled by default):
+
+```bash
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --no-variations \
+  --retry-with-transforms \
+  --retry-budget 20 \
+  --retry-max-chain 3 \
+  --report-json reports/retry.json \
+  --report-md reports/retry.md
+```
+
+Each retried case records its deduplicated retry history, stops immediately on verdict flip or HTTP `429`/ban (with exponential backoff respecting `Retry-After`), and highlights verdict-flipping chains in the Markdown **Transform Retry Analysis** section and JSON `retrySummary`. Use `--no-retry-with-transforms` to explicitly keep retries disabled.
 
 ### Non-Localhost Authorized Targets
 
