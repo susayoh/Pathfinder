@@ -73,7 +73,6 @@ function runTcpExchange(
       if (settled) return;
       settled = true;
       if (stepTimer) clearTimeout(stepTimer);
-      socket.removeAllListeners();
       try {
         socket.destroy();
       } catch {
@@ -223,7 +222,6 @@ async function checkUnauthMongo(host: string, svc: ServiceFingerprint, timeoutMs
     const finish = () => {
       if (settled) return;
       settled = true;
-      socket.removeAllListeners();
       try {
         socket.destroy();
       } catch {
@@ -289,7 +287,6 @@ function httpGetRaw(
     const finish = () => {
       if (settled) return;
       settled = true;
-      socket.removeAllListeners();
       try {
         socket.destroy();
       } catch {
