@@ -12,6 +12,7 @@ import {
   type NodeMouseHandler,
 } from '@xyflow/react';
 import {
+  ArrowLeft,
   Layers,
   Maximize2,
   Pause,
@@ -19,6 +20,7 @@ import {
   RotateCcw,
   Search,
   SkipForward,
+  X,
 } from 'lucide-react';
 import {
   ALL_CATEGORIES,
@@ -27,18 +29,24 @@ import {
 } from '../../electron/types';
 import { createDemoGraphEvents } from '../lib/demo-graph';
 import {
+  DEFAULT_MAX_RENDERED_NODES,
   buildGraphFromEvents,
   computeGraphLayout,
   reportToEvents,
   type GraphEdgeKind,
+  type GraphFilterPreset,
   type GraphNodeData,
 } from '../lib/graph';
+import { computeThroughputAndEta, formatEta } from '../lib/helpers';
 import { GraphDetailPanel } from './GraphDetailPanel';
 import { ExplorationNode, type ExplorationFlowNode } from './GraphNodes';
 
 interface GraphViewProps {
   liveEvents: PathfinderEvent[];
   running: boolean;
+  runStartedAtMs?: number | null;
+  runCompleted?: number;
+  runTotal?: number;
   history: RunHistoryEntry[];
   selectedHistoryId: string;
 }
@@ -56,9 +64,19 @@ const EDGE_STYLE: Record<GraphEdgeKind, { stroke: string; strokeDasharray?: stri
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
 
+const FILTER_PRESETS: ReadonlyArray<{ id: GraphFilterPreset; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'findings', label: 'Findings only' },
+  { id: 'dead-ends', label: 'Dead ends' },
+  { id: 'brain', label: 'Brain proposals' },
+];
+
 function GraphCanvasInner({
   liveEvents,
   running,
+  runStartedAtMs = null,
+  runCompleted = 0,
+  runTotal = 0,
   history,
   selectedHistoryId,
 }: GraphViewProps) {
@@ -74,20 +92,26 @@ function GraphCanvasInner({
 
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [filterPreset, setFilterPreset] = useState<GraphFilterPreset>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [clusteringEnabled, setClusteringEnabled] = useState<boolean>(true);
   const [expandedRouteIds, setExpandedRouteIds] = useState<Set<string>>(() => new Set());
+  const [expandedClusterIds, setExpandedClusterIds] = useState<Set<string>>(() => new Set());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const demoEvents = useMemo(() => createDemoGraphEvents(), []);
   const prevRunningRef = useRef(running);
+  const pendingZoomRef = useRef<{ kind: 'cluster'; clusterId: string } | { kind: 'all' } | null>(null);
 
   // Auto-switch to live stream when a new run begins
   useEffect(() => {
     if (running && !prevRunningRef.current) {
       setSourceMode('live');
       setExpandedRouteIds(new Set());
+      setExpandedClusterIds(new Set());
+      setFilterPreset('all');
       setSelectedNodeId(null);
+      pendingZoomRef.current = { kind: 'all' };
     }
     prevRunningRef.current = running;
   }, [running]);
@@ -109,6 +133,8 @@ function GraphCanvasInner({
       setCursor(Math.min(10, activeEvents.length));
       setPlaying(true);
     }
+    setExpandedClusterIds(new Set());
+    setExpandedRouteIds(new Set());
     setSelectedNodeId(null);
   }, [sourceMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -150,27 +176,69 @@ function GraphCanvasInner({
     [slicedEvents, targetOrigin],
   );
 
+  const liveProgressMeta = useMemo(() => {
+    if (sourceMode === 'live' && runCompleted > 0 && runTotal > 0 && runStartedAtMs) {
+      return computeThroughputAndEta(runCompleted, runTotal, runStartedAtMs);
+    }
+    for (let i = slicedEvents.length - 1; i >= 0; i--) {
+      const ev = slicedEvents[i];
+      if (ev && ev.type === 'case:result' && typeof ev.throughputRps === 'number') {
+        return { elapsedMs: 0, rps: ev.throughputRps, etaMs: ev.etaMs ?? null };
+      }
+    }
+    const startEv = slicedEvents.find((e) => e.type === 'run:start');
+    const lastCase = [...slicedEvents].reverse().find((e) => e.type === 'case:result');
+    if (startEv && startEv.type === 'run:start' && lastCase && lastCase.type === 'case:result') {
+      const sMs = Date.parse(startEv.ts);
+      const lMs = Date.parse(lastCase.ts);
+      if (Number.isFinite(sMs) && Number.isFinite(lMs)) {
+        return computeThroughputAndEta(lastCase.completed, lastCase.total, sMs, lMs);
+      }
+    }
+    return { elapsedMs: 0, rps: 0, etaMs: null };
+  }, [sourceMode, runCompleted, runTotal, runStartedAtMs, slicedEvents]);
+
   const layout = useMemo(
     () =>
       computeGraphLayout(graphState, {
         category: categoryFilter,
         status: statusFilter,
+        preset: filterPreset,
         search: searchQuery,
         clusteringEnabled,
         expandedRouteIds,
+        expandedClusterIds,
+        maxRenderedNodes: DEFAULT_MAX_RENDERED_NODES,
       }),
-    [graphState, categoryFilter, statusFilter, searchQuery, clusteringEnabled, expandedRouteIds],
+    [
+      graphState,
+      categoryFilter,
+      statusFilter,
+      filterPreset,
+      searchQuery,
+      clusteringEnabled,
+      expandedRouteIds,
+      expandedClusterIds,
+    ],
   );
 
   const flowNodes = useMemo<ExplorationFlowNode[]>(
     () =>
-      layout.nodes.map((n) => ({
-        id: n.id,
-        type: 'exploration',
-        position: { x: n.x, y: n.y },
-        data: n.data,
-        selected: n.id === selectedNodeId,
-      })),
+      layout.nodes.map((n) => {
+        const estimatedHeight = n.kind === 'cluster' ? 106 : 86;
+        return {
+          id: n.id,
+          type: 'exploration',
+          position: { x: n.x, y: n.y },
+          width: 208,
+          height: estimatedHeight,
+          initialWidth: 208,
+          initialHeight: estimatedHeight,
+          measured: { width: 208, height: estimatedHeight },
+          data: n.data,
+          selected: n.id === selectedNodeId,
+        };
+      }),
     [layout.nodes, selectedNodeId],
   );
 
@@ -206,6 +274,7 @@ function GraphCanvasInner({
   const lastFitCountRef = useRef(0);
   useEffect(() => {
     if (flowNodes.length === 0) return;
+    if (pendingZoomRef.current) return;
     if (lastFitCountRef.current === 0 || flowNodes.length <= 10 || Math.abs(flowNodes.length - lastFitCountRef.current) >= 8) {
       lastFitCountRef.current = flowNodes.length;
       const t = window.setTimeout(() => {
@@ -215,23 +284,96 @@ function GraphCanvasInner({
     }
   }, [flowNodes.length, fitView, sourceMode]);
 
-  const toggleClusterRoute = useCallback((routeId: string) => {
+  // Smooth zoom-to-cluster (or zoom back to all) after layout commits
+  useEffect(() => {
+    const req = pendingZoomRef.current;
+    if (!req || layout.nodes.length === 0) return;
+    pendingZoomRef.current = null;
+
+    if (req.kind === 'all') {
+      const t = window.setTimeout(() => {
+        void fitView({ padding: 0.16, duration: 420 });
+      }, 60);
+      return () => window.clearTimeout(t);
+    }
+
+    const targetIds = new Set<string>([req.clusterId]);
+    for (const n of layout.nodes) {
+      if (n.data.parentClusterId === req.clusterId) {
+        targetIds.add(n.id);
+      }
+    }
+    for (const e of layout.edges) {
+      if (targetIds.has(e.source) && layout.nodes.some((n) => n.id === e.target && (n.kind === 'finding' || n.kind === 'followup' || n.kind === 'brain'))) {
+        targetIds.add(e.target);
+      }
+    }
+    const existingTargets = Array.from(targetIds).filter((id) => layout.nodes.some((n) => n.id === id));
+    if (existingTargets.length === 0) return;
+
+    const t = window.setTimeout(() => {
+      void fitView({
+        nodes: existingTargets.map((id) => ({ id })),
+        padding: 0.24,
+        duration: 420,
+      });
+    }, 80);
+    return () => window.clearTimeout(t);
+  }, [layout.nodes, layout.edges, expandedClusterIds, expandedRouteIds, fitView]);
+
+  const toggleCluster = useCallback((clusterOrRouteId: string) => {
+    if (
+      clusterOrRouteId === 'cluster:__cap_overflow__' ||
+      clusterOrRouteId.endsWith('::overflow')
+    ) {
+      return;
+    }
+    if (clusterOrRouteId.startsWith('cluster:')) {
+      setExpandedClusterIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(clusterOrRouteId)) {
+          next.delete(clusterOrRouteId);
+          pendingZoomRef.current = { kind: 'all' };
+        } else {
+          next.add(clusterOrRouteId);
+          pendingZoomRef.current = { kind: 'cluster', clusterId: clusterOrRouteId };
+        }
+        return next;
+      });
+      return;
+    }
     setExpandedRouteIds((prev) => {
       const next = new Set(prev);
-      if (next.has(routeId)) next.delete(routeId);
-      else next.add(routeId);
+      if (next.has(clusterOrRouteId)) {
+        next.delete(clusterOrRouteId);
+        pendingZoomRef.current = { kind: 'all' };
+      } else {
+        next.add(clusterOrRouteId);
+      }
       return next;
     });
+  }, []);
+
+  const collapseAllClusters = useCallback(() => {
+    setExpandedClusterIds(new Set());
+    setExpandedRouteIds(new Set());
+    setSelectedNodeId(null);
+    pendingZoomRef.current = { kind: 'all' };
   }, []);
 
   const handleNodeClick: NodeMouseHandler<ExplorationFlowNode> = useCallback(
     (_event, node) => {
       setSelectedNodeId(node.id);
-      if (node.data.kind === 'cluster' && node.data.parentRouteId) {
-        toggleClusterRoute(node.data.parentRouteId);
+      if (
+        node.data.kind === 'cluster' &&
+        node.id !== 'cluster:__cap_overflow__' &&
+        !node.id.endsWith('::overflow')
+      ) {
+        const targetId = node.data.parentClusterId ?? node.id;
+        toggleCluster(targetId);
       }
     },
-    [toggleClusterRoute],
+    [toggleCluster],
   );
 
   const selectedNodeData: GraphNodeData | null = useMemo(() => {
@@ -273,8 +415,13 @@ function GraphCanvasInner({
             </h1>
             <span className="font-mono text-[11px] tabular-nums text-neutral-500">
               {layout.renderedNodes} nodes · {layout.totalCaseNodes} cases
-              {layout.clusteredRouteCount > 0 ? ` · ${layout.clusteredRouteCount} clustered` : ''}
+              {layout.clusteredRouteCount > 0 ? ` · ${layout.clusteredRouteCount} clusters` : ''}
+              {layout.cappedCount > 0 ? ` · +${layout.cappedCount} capped (max ${layout.maxRenderedNodes})` : ''}
               {graphState.inFlightCount > 0 ? ` · ${graphState.inFlightCount} in-flight` : ''}
+              {liveProgressMeta.rps > 0 ? ` · ${liveProgressMeta.rps.toFixed(1)} req/s` : ''}
+              {sourceMode === 'live' && running && liveProgressMeta.etaMs !== null
+                ? ` · ETA ${formatEta(liveProgressMeta.etaMs)}`
+                : ''}
             </span>
           </div>
           <p className="mt-0.5 text-[12px] text-neutral-400">
@@ -404,11 +551,41 @@ function GraphCanvasInner({
             <option value="dead-end">Dead End</option>
           </select>
 
+          <div
+            role="group"
+            aria-label="Filter presets"
+            className="inline-flex items-center rounded-md border border-[#2a2a2a] bg-[#121212] p-0.5"
+          >
+            {FILTER_PRESETS.map((p) => {
+              const active = filterPreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setFilterPreset(p.id);
+                    pendingZoomRef.current = { kind: 'all' };
+                  }}
+                  aria-pressed={active}
+                  className={`whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'bg-[#262626] text-neutral-100'
+                      : 'text-neutral-400 hover:text-neutral-200'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
           <button
             type="button"
             onClick={() => {
               setClusteringEnabled((v) => !v);
               setExpandedRouteIds(new Set());
+              setExpandedClusterIds(new Set());
+              pendingZoomRef.current = { kind: 'all' };
             }}
             aria-pressed={clusteringEnabled}
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
@@ -418,12 +595,12 @@ function GraphCanvasInner({
             }`}
           >
             <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-            Cluster routes
+            Clusters
           </button>
 
           <button
             type="button"
-            onClick={() => void fitView({ padding: 0.16, duration: 280 })}
+            onClick={() => void fitView({ padding: 0.16, duration: 360 })}
             aria-label="Fit graph to view"
             className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#2a2a2a] bg-[#121212] px-2.5 py-1.5 text-[11px] text-neutral-300 hover:border-neutral-500"
           >
@@ -458,6 +635,63 @@ function GraphCanvasInner({
           </span>
         </div>
       </div>
+
+      {/* Breadcrumb / Back bar when viewing expanded cluster(s) */}
+      {(layout.expandedClusters.length > 0 || expandedClusterIds.size > 0 || expandedRouteIds.size > 0) && (
+        <div
+          aria-label="Expanded cluster navigation"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-[#242424] bg-[#121212] px-2.5 py-1.5"
+        >
+          <button
+            type="button"
+            onClick={collapseAllClusters}
+            className="inline-flex items-center gap-1.5 rounded border border-[#2e2e2e] bg-[#0a0a0a] px-2 py-1 font-mono text-[11px] text-neutral-200 hover:border-neutral-400 hover:text-white"
+          >
+            <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+            Back to all clusters
+          </button>
+          {layout.expandedClusters.length > 0 && (
+            <span className="font-mono text-[11px] text-neutral-600" aria-hidden="true">
+              /
+            </span>
+          )}
+          {layout.expandedClusters.map((item) => (
+            <span
+              key={item.id}
+              className="inline-flex items-center gap-1 rounded border border-[#2a2a2a] bg-[#1a1a1a] pl-2 pr-1 py-0.5 font-mono text-[11px] text-neutral-200"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  pendingZoomRef.current = { kind: 'cluster', clusterId: item.id };
+                  setSelectedNodeId(item.id);
+                  const targetIds = new Set<string>([item.id]);
+                  for (const n of layout.nodes) {
+                    if (n.data.parentClusterId === item.id) targetIds.add(n.id);
+                  }
+                  void fitView({
+                    nodes: Array.from(targetIds).map((id) => ({ id })),
+                    padding: 0.24,
+                    duration: 420,
+                  });
+                  pendingZoomRef.current = null;
+                }}
+                className="hover:text-white"
+              >
+                {item.label} ({item.count})
+              </button>
+              <button
+                type="button"
+                aria-label={`Collapse ${item.label}`}
+                onClick={() => toggleCluster(item.id)}
+                className="rounded p-0.5 text-neutral-400 hover:bg-[#2a2a2a] hover:text-neutral-100"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Replay Timeline Scrubber */}
       {sourceMode !== 'live' && activeEvents.length > 0 && (
@@ -506,9 +740,10 @@ function GraphCanvasInner({
               nodeTypes={NODE_TYPES}
               onNodeClick={handleNodeClick}
               onPaneClick={() => setSelectedNodeId(null)}
+              onlyRenderVisibleElements
               fitView
               fitViewOptions={{ padding: 0.18 }}
-              minZoom={0.25}
+              minZoom={0.15}
               maxZoom={2}
               nodesDraggable={false}
               nodesConnectable={false}
@@ -524,16 +759,32 @@ function GraphCanvasInner({
                 <MiniMap
                   pannable
                   zoomable
-                  style={{ width: 140, height: 84 }}
-                  maskColor="rgba(10, 10, 10, 0.78)"
+                  style={{ width: 164, height: 98, background: '#0e0e0e', border: '1px solid #2e2e2e' }}
+                  maskColor="rgba(10, 10, 10, 0.56)"
+                  nodeStrokeWidth={2}
+                  nodeStrokeColor={(node) => {
+                    const data = node.data as GraphNodeData | undefined;
+                    if (data?.kind === 'cluster') return '#f5f5f5';
+                    if (data?.kind === 'root' || data?.kind === 'host') return '#e5e5e5';
+                    if (data?.kind === 'finding') return '#fca5a5';
+                    return '#2a2a2a';
+                  }}
                   nodeColor={(node) => {
-                    const st = (node.data as GraphNodeData | undefined)?.status;
+                    const data = node.data as GraphNodeData | undefined;
+                    const st = data?.status;
+                    if (data?.kind === 'cluster') {
+                      if ((data.clusterMissed ?? 0) > 0 || st === 'miss') return '#EF4444';
+                      if ((data.clusterFp ?? 0) > 0 || st === 'false-positive') return '#F59E0B';
+                      if (st === 'in-flight') return '#E5E5E5';
+                      if (st === 'dead-end') return '#525252';
+                      return '#10B981';
+                    }
                     if (st === 'miss') return '#EF4444';
                     if (st === 'false-positive') return '#F59E0B';
                     if (st === 'blocked') return '#10B981';
                     if (st === 'in-flight') return '#E5E5E5';
                     if (st === 'dead-end') return '#525252';
-                    return '#A3A3A3';
+                    return '#737373';
                   }}
                 />
               )}
@@ -545,7 +796,7 @@ function GraphCanvasInner({
           node={selectedNodeData}
           targetUrl={targetOrigin}
           onClose={() => setSelectedNodeId(null)}
-          onToggleCluster={toggleClusterRoute}
+          onToggleCluster={toggleCluster}
         />
       </div>
     </div>

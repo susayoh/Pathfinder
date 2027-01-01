@@ -13,7 +13,7 @@ import {
   type ReconExposureFinding,
 } from './exposures.js';
 import { fingerprintPort, type ServiceFingerprint } from './fingerprint.js';
-import { parsePortSpec, scanPorts, type PortScanResult } from './ports.js';
+import { parsePortSpec, partitionPortsTwoPhase, scanPorts, type PortScanResult } from './ports.js';
 import { enforceReconTargetSafety } from './scope.js';
 import {
   analyzeTlsEndpoint,
@@ -29,6 +29,16 @@ export interface ReconOptions {
   concurrency?: number;
   rateLimitRps?: number;
   timeoutMs?: number;
+  /** Shorter connect timeout used when probes appear filtered/dropped. */
+  filteredTimeoutMs?: number;
+  /** Longer timeout reserved for banner grabbing / open port fingerprinting. */
+  openTimeoutMs?: number;
+  /** Enable adaptive connect timeouts based on observed filtered ratio (default: true). */
+  adaptiveTimeout?: boolean;
+  /** Enable two-phase scan: top-100 fast pass reports immediately, remainder runs second (default: true). */
+  twoPhase?: boolean;
+  /** Concurrency for parallel banner grabbing and TLS checks (default: 16). */
+  bannerConcurrency?: number;
   /** Run read-only service exposure checks on open services. Default: `true`. */
   serviceChecks?: boolean;
   /** Opt-in read-only TLS/certificate analysis on TLS-capable ports. Default: `false`. */
@@ -41,6 +51,15 @@ export interface ReconOptions {
   authorization?: TargetAuthorizationRecord;
   onEvent?: PathfinderEventSink;
   onProgress?: (completed: number, total: number, latest: PortScanResult) => void;
+  /** Invoked immediately after the top-100 fast pass completes with its partial report. */
+  onPhase1Complete?: (partialReport: ReconReport) => void;
+}
+
+export interface TwoPhaseReconHandle {
+  /** Fast pass (top-100) report, available immediately once phase 1 finishes. */
+  phase1: ReconReport;
+  /** Final merged report once background remainder scanning completes. */
+  complete: Promise<ReconReport>;
 }
 
 export interface ReconReport {
@@ -90,18 +109,119 @@ function nowMs(): number {
     : Date.now();
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIdx = 0;
+
+  const workers = Array.from({ length: limit }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) return;
+      results[idx] = await fn(items[idx]!, idx);
+    }
+  });
+
+  await Promise.all(workers);
+  return results;
+}
+
+function collectHttpUrls(services: readonly ServiceFingerprint[]): string[] {
+  return Array.from(
+    new Set(
+      services
+        .filter((s) => (s.service === 'http' || s.service === 'https') && s.http?.url)
+        .map((s) => s.http!.url),
+    ),
+  );
+}
+
+function buildReconReport(params: {
+  options: ReconOptions;
+  verified: ReturnType<typeof enforceReconTargetSafety>;
+  preset: string;
+  durationMs: number;
+  portsScanned: number;
+  openPorts: PortScanResult[];
+  closedCount: number;
+  filteredCount: number;
+  services: ServiceFingerprint[];
+  exposures: ReconExposureFinding[];
+  tlsSummary?: TlsReconSummary;
+  dnsReport?: DnsReconReport;
+}): ReconReport {
+  const sortedOpen = [...params.openPorts].sort((a, b) => a.port - b.port);
+  const sortedServices = [...params.services].sort((a, b) => a.port - b.port);
+  const httpUrls = collectHttpUrls(sortedServices);
+  const sortedExposures = [...params.exposures].sort(
+    (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
+  );
+  const severityCounts: Record<SeverityLevel, number> = {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+  };
+  for (const ex of sortedExposures) {
+    severityCounts[ex.severity] += 1;
+  }
+
+  return {
+    schemaVersion: '1.0.0',
+    tool: 'pathfinder-recon',
+    generatedAt: new Date().toISOString(),
+    target: params.options.target,
+    host: params.verified.host,
+    isLoopback: params.verified.isLoopback,
+    authorizedBy: params.verified.authorizedBy,
+    ...(params.options.authorization ? { authorization: params.options.authorization } : {}),
+    ...(params.verified.scopeOwner ? { scopeOwner: params.verified.scopeOwner } : {}),
+    preset: params.preset,
+    durationMs: params.durationMs,
+    portsScanned: params.portsScanned,
+    openPorts: sortedOpen,
+    closedCount: params.closedCount,
+    filteredCount: params.filteredCount,
+    services: sortedServices,
+    httpUrls,
+    exposures: sortedExposures,
+    ...(params.tlsSummary ? { tls: params.tlsSummary } : {}),
+    ...(params.dnsReport ? { dns: params.dnsReport } : {}),
+    excludedChecks: ['default-credentials', 'smb-share-enumeration'],
+    summary: {
+      openCount: sortedOpen.length,
+      closedCount: params.closedCount,
+      filteredCount: params.filteredCount,
+      servicesIdentified: sortedServices.filter((s) => s.service !== 'unknown').length,
+      httpServices: httpUrls.length,
+      exposuresCount: sortedExposures.length,
+      severityCounts,
+    },
+  };
+}
+
 /**
- * Executes a safety-enforced network reconnaissance pass:
- * 1. Validates target against Pathfinder's scope + allowlist rails (loopback default).
- * 2. Runs plain TCP connect() scan (no raw sockets / no SYN scan).
- * 3. Grabs banners and fingerprints open ports across 12 common protocols.
- * 4. Optionally runs non-destructive, read-only exposure checks.
+ * Executes a two-phase safety-enforced network reconnaissance pass:
+ * - Phase 1 scans the `top-100` fast ports, grabs banners in parallel, emits events immediately,
+ *   and returns `phase1` so callers (e.g., web planning) do not wait for the remaining ports.
+ * - Phase 2 scans the remaining ports in the background and resolves `complete` with the merged report.
  */
-export async function runRecon(options: ReconOptions): Promise<ReconReport> {
+export async function runReconTwoPhase(options: ReconOptions): Promise<TwoPhaseReconHandle> {
   const verified = enforceReconTargetSafety(options.target, options.safety);
   const { preset, ports } = parsePortSpec(options.ports);
   const timeoutMs = Math.max(50, Math.min(30_000, Math.floor(options.timeoutMs ?? 800)));
+  const filteredTimeoutMs = options.filteredTimeoutMs
+    ? Math.max(50, Math.min(timeoutMs, Math.floor(options.filteredTimeoutMs)))
+    : Math.min(timeoutMs, 250);
+  const openTimeoutMs = Math.max(timeoutMs, Math.floor(options.openTimeoutMs ?? 1200));
+  const adaptiveTimeout = options.adaptiveTimeout !== false;
   const concurrency = Math.max(1, Math.min(200, Math.floor(options.concurrency ?? 50)));
+  const bannerConcurrency = Math.max(1, Math.min(64, Math.floor(options.bannerConcurrency ?? 16)));
   const serviceChecks = options.serviceChecks !== false;
   const start = nowMs();
 
@@ -113,171 +233,236 @@ export async function runRecon(options: ReconOptions): Promise<ReconReport> {
     totalPorts: ports.length,
   });
 
-  const scanResults = await scanPorts(verified.host, ports, {
-    concurrency,
-    rateLimitRps: options.rateLimitRps,
-    timeoutMs,
-    onResult: (res, completed, total) => {
-      if (res.state === 'open') {
-        options.onEvent?.({
-          type: 'recon:port',
-          ts: nowEventTs(),
-          host: verified.host,
-          port: res.port,
-          state: res.state,
-          latencyMs: res.latencyMs,
-        });
-      }
-      options.onProgress?.(completed, total, res);
-    },
-  });
+  const plan =
+    options.twoPhase === false
+      ? { fastPorts: ports, remainingPorts: [] as number[] }
+      : partitionPortsTwoPhase(ports);
 
-  const openPorts = scanResults.filter((r) => r.state === 'open');
-  const closedCount = scanResults.filter((r) => r.state === 'closed').length;
-  const filteredCount = scanResults.filter((r) => r.state === 'filtered').length;
+  const totalPorts = ports.length;
+  let globalCompleted = 0;
 
-  const services: ServiceFingerprint[] = [];
-  for (const op of openPorts) {
-    const fp = await fingerprintPort(verified.host, op.port, {
-      timeoutMs: Math.max(timeoutMs, 1200),
+  async function scanAndFingerprintBatch(
+    batchPorts: readonly number[],
+  ): Promise<{
+    scanResults: PortScanResult[];
+    openPorts: PortScanResult[];
+    closedCount: number;
+    filteredCount: number;
+    services: ServiceFingerprint[];
+  }> {
+    if (batchPorts.length === 0) {
+      return { scanResults: [], openPorts: [], closedCount: 0, filteredCount: 0, services: [] };
+    }
+
+    const scanResults = await scanPorts(verified.host, batchPorts, {
+      concurrency,
+      rateLimitRps: options.rateLimitRps,
+      timeoutMs,
+      filteredTimeoutMs,
+      adaptiveTimeout,
+      onResult: (res) => {
+        globalCompleted += 1;
+        if (res.state === 'open') {
+          options.onEvent?.({
+            type: 'recon:port',
+            ts: nowEventTs(),
+            host: verified.host,
+            port: res.port,
+            state: res.state,
+            latencyMs: res.latencyMs,
+          });
+        }
+        options.onProgress?.(globalCompleted, totalPorts, res);
+      },
     });
-    services.push(fp);
-    options.onEvent?.({
-      type: 'recon:service',
-      ts: nowEventTs(),
-      host: verified.host,
-      port: fp.port,
-      service: fp.service,
-      product: fp.product,
-      version: fp.version,
-      banner: fp.banner,
-      confidence: fp.confidence,
-      url: fp.http?.url,
-    });
-  }
 
-  const httpUrls = Array.from(
-    new Set(
-      services
-        .filter((s) => (s.service === 'http' || s.service === 'https') && s.http?.url)
-        .map((s) => s.http!.url),
-    ),
-  );
+    const openPorts = scanResults.filter((r) => r.state === 'open');
+    const closedCount = scanResults.filter((r) => r.state === 'closed').length;
+    const filteredCount = scanResults.filter((r) => r.state === 'filtered').length;
 
-  const exposures = serviceChecks
-    ? await runExposureChecks(verified.host, services, {
-        timeoutMs: Math.max(timeoutMs, 1200),
-        httpAdminPaths: options.httpAdminPaths ?? DEFAULT_HTTP_ADMIN_PATHS,
-        rateLimitRps: options.rateLimitRps,
-      })
-    : [];
-
-  let tlsSummary: TlsReconSummary | undefined;
-  if (options.tlsCheck) {
-    const tlsPorts = new Set<number>(
-      services.filter((s) => s.tls || s.service === 'https' || s.port === 443 || s.port === 8443).map((s) => s.port),
-    );
-    const tlsResults: TlsEndpointAnalysis[] = [];
-    for (const port of tlsPorts) {
-      const analysis = await analyzeTlsEndpoint(verified.host, port, {
-        timeoutMs: Math.max(timeoutMs, 2000),
+    // Parallel banner grabbing across all discovered open ports.
+    const services = await mapWithConcurrency(openPorts, bannerConcurrency, async (op) => {
+      const fp = await fingerprintPort(verified.host, op.port, {
+        timeoutMs: openTimeoutMs,
       });
-      if (analysis) tlsResults.push(analysis);
-    }
-    if (tlsResults.length > 0) {
-      const tlsFindings = tlsIssuesToExposureFindings(tlsResults);
-      exposures.push(...tlsFindings);
-      tlsSummary = {
-        results: tlsResults,
-        issuesCount: tlsFindings.length,
-      };
-    } else {
-      tlsSummary = { results: [], issuesCount: 0 };
-    }
-  }
-
-  let dnsReport: DnsReconReport | undefined;
-  if (options.dnsCheck) {
-    dnsReport = await analyzeDnsRecords(verified.host);
-    const dnsFindings = dnsAdvisoriesToExposureFindings(dnsReport);
-    exposures.push(...dnsFindings);
-  }
-
-  exposures.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
-
-  for (const ex of exposures) {
-    options.onEvent?.({
-      type: 'recon:exposure',
-      ts: nowEventTs(),
-      id: ex.id,
-      host: verified.host,
-      port: ex.port,
-      service: ex.service,
-      check: ex.check,
-      severity: ex.severity,
-      title: ex.title,
-      evidence: ex.evidence,
-      remediation: ex.remediation,
-      url: ex.url,
+      options.onEvent?.({
+        type: 'recon:service',
+        ts: nowEventTs(),
+        host: verified.host,
+        port: fp.port,
+        service: fp.service,
+        product: fp.product,
+        version: fp.version,
+        banner: fp.banner,
+        confidence: fp.confidence,
+        url: fp.http?.url,
+      });
+      return fp;
     });
+
+    return { scanResults, openPorts, closedCount, filteredCount, services };
   }
 
-  const severityCounts: Record<SeverityLevel, number> = {
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-  };
-  for (const ex of exposures) {
-    severityCounts[ex.severity] += 1;
-  }
+  // --- Phase 1: fast top-100 pass ---
+  const phase1Start = nowMs();
+  const fastBatch = await scanAndFingerprintBatch(plan.fastPorts);
+  const phase1DurationMs = Math.max(0, Math.round(nowMs() - phase1Start));
 
-  const durationMs = Math.max(0, Math.round(nowMs() - start));
-  const report: ReconReport = {
-    schemaVersion: '1.0.0',
-    tool: 'pathfinder-recon',
-    generatedAt: new Date().toISOString(),
-    target: options.target,
-    host: verified.host,
-    isLoopback: verified.isLoopback,
-    authorizedBy: verified.authorizedBy,
-    ...(options.authorization ? { authorization: options.authorization } : {}),
-    ...(verified.scopeOwner ? { scopeOwner: verified.scopeOwner } : {}),
-    preset,
-    durationMs,
-    portsScanned: ports.length,
-    openPorts,
-    closedCount,
-    filteredCount,
-    services,
-    httpUrls,
-    exposures,
-    ...(tlsSummary ? { tls: tlsSummary } : {}),
-    ...(dnsReport ? { dns: dnsReport } : {}),
-    excludedChecks: ['default-credentials', 'smb-share-enumeration'],
-    summary: {
-      openCount: openPorts.length,
-      closedCount,
-      filteredCount,
-      servicesIdentified: services.filter((s) => s.service !== 'unknown').length,
-      httpServices: httpUrls.length,
-      exposuresCount: exposures.length,
-      severityCounts,
-    },
-  };
-
+  const phase1HttpUrls = collectHttpUrls(fastBatch.services);
   options.onEvent?.({
-    type: 'recon:complete',
+    type: 'recon:phase',
     ts: nowEventTs(),
     host: verified.host,
-    durationMs,
-    openCount: openPorts.length,
-    closedCount,
-    filteredCount,
-    exposuresCount: exposures.length,
+    phase: 'fast',
+    portsScanned: plan.fastPorts.length,
+    openCount: fastBatch.openPorts.length,
+    httpCount: phase1HttpUrls.length,
+    durationMs: phase1DurationMs,
   });
 
-  return report;
+  const phase1Report = buildReconReport({
+    options,
+    verified,
+    preset,
+    durationMs: Math.max(0, Math.round(nowMs() - start)),
+    portsScanned: plan.fastPorts.length,
+    openPorts: fastBatch.openPorts,
+    closedCount: fastBatch.closedCount,
+    filteredCount: fastBatch.filteredCount,
+    services: fastBatch.services,
+    exposures: [],
+  });
+
+  options.onPhase1Complete?.(phase1Report);
+
+  // --- Phase 2: remainder + exposure/TLS/DNS checks ---
+  const complete = (async (): Promise<ReconReport> => {
+    const phase2Start = nowMs();
+    const remBatch = await scanAndFingerprintBatch(plan.remainingPorts);
+    if (plan.remainingPorts.length > 0) {
+      const remHttpUrls = collectHttpUrls(remBatch.services);
+      options.onEvent?.({
+        type: 'recon:phase',
+        ts: nowEventTs(),
+        host: verified.host,
+        phase: 'remainder',
+        portsScanned: plan.remainingPorts.length,
+        openCount: remBatch.openPorts.length,
+        httpCount: remHttpUrls.length,
+        durationMs: Math.max(0, Math.round(nowMs() - phase2Start)),
+      });
+    }
+
+    const openPorts = [...fastBatch.openPorts, ...remBatch.openPorts];
+    const closedCount = fastBatch.closedCount + remBatch.closedCount;
+    const filteredCount = fastBatch.filteredCount + remBatch.filteredCount;
+    const services = [...fastBatch.services, ...remBatch.services].sort((a, b) => a.port - b.port);
+
+    const exposures = serviceChecks
+      ? await runExposureChecks(verified.host, services, {
+          timeoutMs: openTimeoutMs,
+          httpAdminPaths: options.httpAdminPaths ?? DEFAULT_HTTP_ADMIN_PATHS,
+          rateLimitRps: options.rateLimitRps,
+        })
+      : [];
+
+    let tlsSummary: TlsReconSummary | undefined;
+    if (options.tlsCheck) {
+      const tlsPorts = Array.from(
+        new Set<number>(
+          services
+            .filter((s) => s.tls || s.service === 'https' || s.port === 443 || s.port === 8443)
+            .map((s) => s.port),
+        ),
+      );
+      const tlsMaybe = await mapWithConcurrency(tlsPorts, bannerConcurrency, async (port) =>
+        analyzeTlsEndpoint(verified.host, port, {
+          timeoutMs: Math.max(openTimeoutMs, 2000),
+        }),
+      );
+      const tlsResults: TlsEndpointAnalysis[] = tlsMaybe.filter(
+        (item): item is TlsEndpointAnalysis => item !== null,
+      );
+      if (tlsResults.length > 0) {
+        const tlsFindings = tlsIssuesToExposureFindings(tlsResults);
+        exposures.push(...tlsFindings);
+        tlsSummary = {
+          results: tlsResults,
+          issuesCount: tlsFindings.length,
+        };
+      } else {
+        tlsSummary = { results: [], issuesCount: 0 };
+      }
+    }
+
+    let dnsReport: DnsReconReport | undefined;
+    if (options.dnsCheck) {
+      dnsReport = await analyzeDnsRecords(verified.host);
+      const dnsFindings = dnsAdvisoriesToExposureFindings(dnsReport);
+      exposures.push(...dnsFindings);
+    }
+
+    const durationMs = Math.max(0, Math.round(nowMs() - start));
+    const report = buildReconReport({
+      options,
+      verified,
+      preset,
+      durationMs,
+      portsScanned: totalPorts,
+      openPorts,
+      closedCount,
+      filteredCount,
+      services,
+      exposures,
+      tlsSummary,
+      dnsReport,
+    });
+
+    for (const ex of report.exposures) {
+      options.onEvent?.({
+        type: 'recon:exposure',
+        ts: nowEventTs(),
+        id: ex.id,
+        host: verified.host,
+        port: ex.port,
+        service: ex.service,
+        check: ex.check,
+        severity: ex.severity,
+        title: ex.title,
+        evidence: ex.evidence,
+        remediation: ex.remediation,
+        url: ex.url,
+      });
+    }
+
+    options.onEvent?.({
+      type: 'recon:complete',
+      ts: nowEventTs(),
+      host: verified.host,
+      durationMs,
+      openCount: report.summary.openCount,
+      closedCount: report.summary.closedCount,
+      filteredCount: report.summary.filteredCount,
+      exposuresCount: report.summary.exposuresCount,
+    });
+
+    return report;
+  })();
+
+  return { phase1: phase1Report, complete };
+}
+
+/**
+ * Executes a safety-enforced network reconnaissance pass:
+ * 1. Validates target against Pathfinder's scope + allowlist rails (loopback default).
+ * 2. Runs two-phase plain TCP connect() scan (top-100 fast pass reported immediately, remainder second)
+ *    with adaptive timeouts for filtered hosts.
+ * 3. Grabs banners and fingerprints open ports in parallel across common protocols.
+ * 4. Optionally runs non-destructive, read-only exposure, TLS, and DNS checks.
+ */
+export async function runRecon(options: ReconOptions): Promise<ReconReport> {
+  const handle = await runReconTwoPhase(options);
+  return handle.complete;
 }
 
 function escapeCell(text: string): string {

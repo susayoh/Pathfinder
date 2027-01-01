@@ -66,6 +66,7 @@ export interface GraphNodeData extends Record<string, unknown> {
   clusterInFlight?: number;
   expanded?: boolean;
   parentRouteId?: string;
+  parentClusterId?: string;
   auditItems?: Array<{
     id: string;
     label: string;
@@ -108,14 +109,19 @@ export interface ExplorationGraphState {
   inFlightCount: number;
 }
 
+export type GraphFilterPreset = 'all' | 'findings' | 'dead-ends' | 'brain';
+
 export interface GraphFilterOptions {
   category: string;
   status: string;
   search: string;
   clusteringEnabled: boolean;
   expandedRouteIds: ReadonlySet<string>;
+  expandedClusterIds?: ReadonlySet<string>;
+  preset?: GraphFilterPreset;
   clusterThreshold?: number;
   maxExpandedCasesPerRoute?: number;
+  maxRenderedNodes?: number;
 }
 
 export interface LayoutNode {
@@ -126,18 +132,30 @@ export interface LayoutNode {
   data: GraphNodeData;
 }
 
+export interface ExpandedClusterBreadcrumb {
+  id: string;
+  label: string;
+  route: string;
+  category?: TestCategory;
+  count: number;
+}
+
 export interface LayoutResult {
   nodes: LayoutNode[];
   edges: GraphEdgeSpec[];
   totalCaseNodes: number;
   renderedNodes: number;
   clusteredRouteCount: number;
+  cappedCount: number;
+  maxRenderedNodes: number;
+  expandedClusters: ExpandedClusterBreadcrumb[];
   matchingCount: number;
 }
 
-const DEFAULT_CLUSTER_THRESHOLD = 4;
-const DEFAULT_MAX_EXPANDED_CASES_PER_ROUTE = 48;
+const DEFAULT_CLUSTER_THRESHOLD = 1;
+const DEFAULT_MAX_EXPANDED_CASES_PER_ROUTE = 64;
 const AUTO_CLUSTER_TOTAL_CASES = 24;
+export const DEFAULT_MAX_RENDERED_NODES = 200;
 
 export function rootNodeId(): string {
   return 'root:target';
@@ -159,8 +177,9 @@ export function routeNodeId(routePath: string): string {
   return `route:${routePath || '/'}`;
 }
 
-export function clusterNodeId(routePath: string): string {
-  return `cluster:${routePath || '/'}`;
+export function clusterNodeId(routePath: string, category?: string): string {
+  const base = `cluster:${routePath || '/'}`;
+  return category ? `${base}::${category}` : base;
 }
 
 export function caseNodeId(id: string): string {
@@ -903,15 +922,19 @@ function matchesSearch(data: GraphNodeData, query: string): boolean {
 }
 
 /**
- * Computes a stable, hierarchical top-down layout with automatic route clustering
- * so large runs (330+ cases) stay responsive and legible without jarring jumps.
+ * Computes a stable, hierarchical top-down layout with category + route clustering,
+ * always-individual findings, filter presets, and a hard rendered-node cap (~200)
+ * so massive runs (1,300+ cases) stay fast, scannable, and clutter-free.
  */
 export function computeGraphLayout(
   state: ExplorationGraphState,
   filters: GraphFilterOptions,
 ): LayoutResult {
+  const preset: GraphFilterPreset = filters.preset ?? 'all';
   const clusterThreshold = filters.clusterThreshold ?? DEFAULT_CLUSTER_THRESHOLD;
   const maxExpanded = filters.maxExpandedCasesPerRoute ?? DEFAULT_MAX_EXPANDED_CASES_PER_ROUTE;
+  const maxRenderedNodes = Math.max(20, Math.floor(filters.maxRenderedNodes ?? DEFAULT_MAX_RENDERED_NODES));
+  const expandedClusterIds = filters.expandedClusterIds ?? new Set<string>();
   const query = filters.search.trim().toLowerCase();
 
   const allNodes = Array.from(state.nodes.values());
@@ -927,227 +950,444 @@ export function computeGraphLayout(
   const followUpNodes = allNodes.filter((n) => n.kind === 'followup');
   const brainNodes = allNodes.filter((n) => n.kind === 'brain');
 
-  const casesByRoute = new Map<string, GraphNodeSpec[]>();
-  for (const c of caseNodes) {
-    const rId = c.data.parentRouteId ?? c.parentId ?? rootNodeId();
-    const list = casesByRoute.get(rId) ?? [];
-    list.push(c);
-    casesByRoute.set(rId, list);
-  }
-
-  const autoCluster = filters.clusteringEnabled || caseNodes.length >= AUTO_CLUSTER_TOTAL_CASES;
+  const routeById = new Map<string, GraphNodeSpec>();
+  for (const rn of routeNodes) routeById.set(rn.id, rn);
 
   const visibleNodes = new Map<string, GraphNodeData>();
   const visibleEdges: GraphEdgeSpec[] = [];
   const collapsedRedirect = new Map<string, string>();
+  const expandedClusters: ExpandedClusterBreadcrumb[] = [];
   let clusteredRouteCount = 0;
 
-  const root = state.nodes.get(rootNodeId());
-  if (root) {
-    visibleNodes.set(root.id, { ...root.data });
-  }
-
-  // Recon hierarchy: host -> port -> service
-  for (const hn of hostNodes) {
-    visibleNodes.set(hn.id, { ...hn.data });
-    visibleEdges.push({
-      id: `ve:host:${rootNodeId()}->${hn.id}`,
-      source: rootNodeId(),
-      target: hn.id,
-      kind: 'discovered-from',
-      label: 'recon',
-      animated: hn.data.status === 'in-flight',
-    });
-  }
-  for (const pn of portNodes) {
-    visibleNodes.set(pn.id, { ...pn.data });
-    const src = pn.parentId && visibleNodes.has(pn.parentId) ? pn.parentId : rootNodeId();
-    visibleEdges.push({
-      id: `ve:port:${src}->${pn.id}`,
-      source: src,
-      target: pn.id,
-      kind: 'discovered-from',
-    });
-  }
-  for (const sn of serviceNodes) {
-    visibleNodes.set(sn.id, { ...sn.data });
-    const src = sn.parentId && visibleNodes.has(sn.parentId) ? sn.parentId : rootNodeId();
-    visibleEdges.push({
-      id: `ve:svc:${src}->${sn.id}`,
-      source: src,
-      target: sn.id,
-      kind: 'discovered-from',
-    });
-  }
-  for (const an of auditNodes) {
-    visibleNodes.set(an.id, { ...an.data });
-    const src = an.parentId && visibleNodes.has(an.parentId) ? an.parentId : rootNodeId();
-    visibleEdges.push({
-      id: `ve:audit:${src}->${an.id}`,
-      source: src,
-      target: an.id,
-      kind: 'discovered-from',
-      label: 'host-audit',
-      animated: an.data.status === 'in-flight',
-    });
-  }
-
-  // Tier 1: routes
-  for (const rn of routeNodes) {
-    visibleNodes.set(rn.id, { ...rn.data });
-    const src = rn.parentId && visibleNodes.has(rn.parentId) ? rn.parentId : rootNodeId();
-    visibleEdges.push({
-      id: `ve:disc:${src}->${rn.id}`,
-      source: src,
-      target: rn.id,
-      kind: 'discovered-from',
-      label: rn.data.status === 'dead-end' ? 'skipped' : undefined,
-    });
-  }
-
-  // Tier 2: cases or route clusters
-  for (const rn of routeNodes) {
-    const routeCases = (casesByRoute.get(rn.id) ?? []).sort((a, b) => a.id.localeCompare(b.id));
-    if (routeCases.length === 0) continue;
-
-    const shouldCluster =
-      autoCluster &&
-      routeCases.length >= clusterThreshold &&
-      !filters.expandedRouteIds.has(rn.id);
-
-    if (shouldCluster) {
-      clusteredRouteCount += 1;
-      const clId = clusterNodeId(rn.data.route ?? rn.data.label);
-      let blocked = 0;
-      let missed = 0;
-      let fp = 0;
-      let deadEnd = 0;
-      let inFlight = 0;
-      for (const c of routeCases) {
-        if (c.data.status === 'blocked') blocked += 1;
-        else if (c.data.status === 'miss') missed += 1;
-        else if (c.data.status === 'false-positive') fp += 1;
-        else if (c.data.status === 'dead-end') deadEnd += 1;
-        else if (c.data.status === 'in-flight') inFlight += 1;
-        collapsedRedirect.set(c.id, clId);
-      }
-      const clusterStatus: GraphNodeStatus =
-        inFlight > 0
-          ? 'in-flight'
-          : missed > 0
-            ? 'miss'
-            : fp > 0
-              ? 'false-positive'
-              : deadEnd === routeCases.length
-                ? 'dead-end'
-                : 'blocked';
-      visibleNodes.set(clId, {
-        id: clId,
-        kind: 'cluster',
-        label: `${routeCases.length} cases`,
-        subtitle: `${blocked} ok · ${missed} miss · ${fp} FP`,
-        status: clusterStatus,
-        route: rn.data.route,
-        parentRouteId: rn.id,
-        clusterCount: routeCases.length,
-        clusterBlocked: blocked,
-        clusterMissed: missed,
-        clusterFp: fp,
-        clusterDeadEnd: deadEnd,
-        clusterInFlight: inFlight,
-        expanded: false,
-        rationale: `Clustered ${routeCases.length} test cases on ${rn.data.route}. Click to expand individual cases.`,
-      });
+  const ensureRootAndHosts = () => {
+    const root = state.nodes.get(rootNodeId());
+    if (root) visibleNodes.set(root.id, { ...root.data });
+    for (const hn of hostNodes) {
+      visibleNodes.set(hn.id, { ...hn.data });
       visibleEdges.push({
-        id: `ve:cl:${rn.id}->${clId}`,
-        source: rn.id,
-        target: clId,
-        kind: 'tested-on',
-        animated: inFlight > 0,
+        id: `ve:host:${rootNodeId()}->${hn.id}`,
+        source: rootNodeId(),
+        target: hn.id,
+        kind: 'discovered-from',
+        label: 'recon',
+        animated: hn.data.status === 'in-flight',
       });
-    } else {
-      const sliced = routeCases.slice(0, maxExpanded);
-      for (const c of sliced) {
-        visibleNodes.set(c.id, { ...c.data });
+    }
+  };
+
+  ensureRootAndHosts();
+
+  if (preset === 'findings') {
+    const neededRouteIds = new Set<string>();
+    for (const fn of findingNodes) {
+      if (fn.data.parentRouteId && routeById.has(fn.data.parentRouteId)) {
+        neededRouteIds.add(fn.data.parentRouteId);
+      }
+    }
+    for (const rId of neededRouteIds) {
+      const rn = routeById.get(rId)!;
+      visibleNodes.set(rn.id, { ...rn.data });
+      visibleEdges.push({
+        id: `ve:disc:${rootNodeId()}->${rn.id}`,
+        source: rootNodeId(),
+        target: rn.id,
+        kind: 'discovered-from',
+      });
+    }
+    for (const fn of findingNodes) {
+      visibleNodes.set(fn.id, { ...fn.data });
+      const src =
+        fn.data.parentRouteId && visibleNodes.has(fn.data.parentRouteId)
+          ? fn.data.parentRouteId
+          : fn.parentId && visibleNodes.has(fn.parentId)
+            ? fn.parentId
+            : rootNodeId();
+      visibleEdges.push({
+        id: `ve:find:${src}->${fn.id}`,
+        source: src,
+        target: fn.id,
+        kind: 'tested-on',
+        label: fn.data.status === 'false-positive' ? 'FP' : 'miss',
+      });
+    }
+    for (const fu of followUpNodes) {
+      if (fu.parentId && visibleNodes.has(fu.parentId)) {
+        visibleNodes.set(fu.id, { ...fu.data });
         visibleEdges.push({
-          id: `ve:test:${rn.id}->${c.id}`,
-          source: rn.id,
-          target: c.id,
-          kind: 'tested-on',
-          animated: c.data.status === 'in-flight',
+          id: `ve:fu:${fu.parentId}->${fu.id}`,
+          source: fu.parentId,
+          target: fu.id,
+          kind: 'follow-up-of',
         });
       }
-      if (routeCases.length > maxExpanded) {
-        const overflowCount = routeCases.length - maxExpanded;
-        const clId = clusterNodeId(`${rn.data.route ?? rn.data.label}:overflow`);
-        for (const c of routeCases.slice(maxExpanded)) {
-          collapsedRedirect.set(c.id, clId);
+    }
+  } else if (preset === 'dead-ends') {
+    const deadNodes = allNodes.filter((n) => n.kind !== 'root' && n.kind !== 'host' && n.data.status === 'dead-end');
+    for (const dn of deadNodes) {
+      visibleNodes.set(dn.id, { ...dn.data });
+      const src =
+        dn.parentId && visibleNodes.has(dn.parentId)
+          ? dn.parentId
+          : dn.data.parentRouteId && visibleNodes.has(dn.data.parentRouteId)
+            ? dn.data.parentRouteId
+            : rootNodeId();
+      visibleEdges.push({
+        id: `ve:dead:${src}->${dn.id}`,
+        source: src,
+        target: dn.id,
+        kind: dn.edgeKind ?? 'discovered-from',
+        label: 'dead end',
+      });
+    }
+  } else if (preset === 'brain') {
+    for (const br of brainNodes) {
+      visibleNodes.set(br.id, { ...br.data });
+      const parentId = br.parentId ?? rootNodeId();
+      if (parentId !== rootNodeId() && !visibleNodes.has(parentId)) {
+        const parentSpec = state.nodes.get(parentId);
+        if (parentSpec && (parentSpec.kind === 'finding' || parentSpec.kind === 'route' || parentSpec.kind === 'host')) {
+          visibleNodes.set(parentSpec.id, { ...parentSpec.data });
+          visibleEdges.push({
+            id: `ve:bp:${rootNodeId()}->${parentSpec.id}`,
+            source: rootNodeId(),
+            target: parentSpec.id,
+            kind: 'discovered-from',
+          });
         }
-        visibleNodes.set(clId, {
-          id: clId,
-          kind: 'cluster',
-          label: `+${overflowCount} more cases`,
-          subtitle: 'capped for canvas speed',
-          status: 'active',
-          route: rn.data.route,
-          parentRouteId: rn.id,
-          clusterCount: overflowCount,
-          expanded: true,
-          rationale: `Additional ${overflowCount} cases omitted to keep rendering smooth.`,
-        });
-        visibleEdges.push({
-          id: `ve:ov:${rn.id}->${clId}`,
-          source: rn.id,
-          target: clId,
-          kind: 'tested-on',
-        });
+      }
+      const src = visibleNodes.has(parentId)
+        ? parentId
+        : br.data.parentRouteId && visibleNodes.has(br.data.parentRouteId)
+          ? br.data.parentRouteId
+          : rootNodeId();
+      visibleEdges.push({
+        id: `ve:br:${src}->${br.id}`,
+        source: src,
+        target: br.id,
+        kind: 'proposed-by-brain',
+        label: br.edgeLabel ?? br.data.variationChain,
+        animated: br.data.status === 'in-flight',
+      });
+    }
+  } else {
+    // Default 'all' view: recon hierarchy + category/route clusters + always-individual findings
+    for (const pn of portNodes) {
+      visibleNodes.set(pn.id, { ...pn.data });
+      const src = pn.parentId && visibleNodes.has(pn.parentId) ? pn.parentId : rootNodeId();
+      visibleEdges.push({
+        id: `ve:port:${src}->${pn.id}`,
+        source: src,
+        target: pn.id,
+        kind: 'discovered-from',
+      });
+    }
+    for (const sn of serviceNodes) {
+      visibleNodes.set(sn.id, { ...sn.data });
+      const src = sn.parentId && visibleNodes.has(sn.parentId) ? sn.parentId : rootNodeId();
+      visibleEdges.push({
+        id: `ve:svc:${src}->${sn.id}`,
+        source: src,
+        target: sn.id,
+        kind: 'discovered-from',
+      });
+    }
+    for (const an of auditNodes) {
+      visibleNodes.set(an.id, { ...an.data });
+      const src = an.parentId && visibleNodes.has(an.parentId) ? an.parentId : rootNodeId();
+      visibleEdges.push({
+        id: `ve:audit:${src}->${an.id}`,
+        source: src,
+        target: an.id,
+        kind: 'discovered-from',
+        label: 'host-audit',
+        animated: an.data.status === 'in-flight',
+      });
+    }
+
+    // Group cases by (route, category) for crisp default clustering
+    const groupsByRoute = new Map<string, Map<string, GraphNodeSpec[]>>();
+    for (const c of caseNodes) {
+      const rId = c.data.parentRouteId ?? c.parentId ?? rootNodeId();
+      const cat = c.data.category ?? 'clean';
+      const byCat = groupsByRoute.get(rId) ?? new Map<string, GraphNodeSpec[]>();
+      const list = byCat.get(cat) ?? [];
+      list.push(c);
+      byCat.set(cat, list);
+      groupsByRoute.set(rId, byCat);
+    }
+
+    const autoCluster = filters.clusteringEnabled || caseNodes.length >= AUTO_CLUSTER_TOTAL_CASES;
+
+    // Tier 1: routes
+    for (const rn of routeNodes) {
+      visibleNodes.set(rn.id, { ...rn.data });
+      const src = rn.parentId && visibleNodes.has(rn.parentId) ? rn.parentId : rootNodeId();
+      visibleEdges.push({
+        id: `ve:disc:${src}->${rn.id}`,
+        source: src,
+        target: rn.id,
+        kind: 'discovered-from',
+        label: rn.data.status === 'dead-end' ? 'skipped' : undefined,
+      });
+    }
+
+    // Tier 2: (route, category) clusters (or expanded cases)
+    for (const rn of routeNodes) {
+      const byCat = groupsByRoute.get(rn.id);
+      if (!byCat || byCat.size === 0) continue;
+      const routePath = rn.data.route ?? rn.data.label;
+      const sortedCats = Array.from(byCat.keys()).sort((a, b) => a.localeCompare(b));
+
+      for (const cat of sortedCats) {
+        const groupCases = (byCat.get(cat) ?? []).sort((a, b) => a.id.localeCompare(b.id));
+        if (groupCases.length === 0) continue;
+
+        const clId = clusterNodeId(routePath, cat);
+        const isExpanded = expandedClusterIds.has(clId) || filters.expandedRouteIds.has(rn.id);
+        const shouldCluster = autoCluster && groupCases.length >= clusterThreshold;
+
+        let blocked = 0;
+        let missed = 0;
+        let fp = 0;
+        let deadEnd = 0;
+        let inFlight = 0;
+        for (const c of groupCases) {
+          if (c.data.status === 'blocked') blocked += 1;
+          else if (c.data.status === 'miss') missed += 1;
+          else if (c.data.status === 'false-positive') fp += 1;
+          else if (c.data.status === 'dead-end') deadEnd += 1;
+          else if (c.data.status === 'in-flight') inFlight += 1;
+        }
+        const clusterStatus: GraphNodeStatus =
+          inFlight > 0
+            ? 'in-flight'
+            : missed > 0
+              ? 'miss'
+              : fp > 0
+                ? 'false-positive'
+                : deadEnd === groupCases.length
+                  ? 'dead-end'
+                  : 'blocked';
+
+        if (shouldCluster && !isExpanded) {
+          clusteredRouteCount += 1;
+          for (const c of groupCases) {
+            collapsedRedirect.set(c.id, clId);
+          }
+          visibleNodes.set(clId, {
+            id: clId,
+            kind: 'cluster',
+            label: `${cat} · ${groupCases.length} ${groupCases.length === 1 ? 'case' : 'cases'}`,
+            subtitle: routePath,
+            status: clusterStatus,
+            category: cat as TestCategory,
+            route: routePath,
+            parentRouteId: rn.id,
+            parentClusterId: clId,
+            clusterCount: groupCases.length,
+            clusterBlocked: blocked,
+            clusterMissed: missed,
+            clusterFp: fp,
+            clusterDeadEnd: deadEnd,
+            clusterInFlight: inFlight,
+            expanded: false,
+            rationale: `${cat} on ${routePath}: ${groupCases.length} total, ${blocked} blocked/ok, ${missed} missed, ${fp} FP, ${deadEnd} dead end. Click to expand.`,
+          });
+          visibleEdges.push({
+            id: `ve:cl:${rn.id}->${clId}`,
+            source: rn.id,
+            target: clId,
+            kind: 'tested-on',
+            animated: inFlight > 0,
+          });
+        } else {
+          // Expanded cluster keeps a clickable header node so clicking again collapses it cleanly
+          if (shouldCluster && isExpanded) {
+            expandedClusters.push({
+              id: clId,
+              label: `${cat} · ${routePath}`,
+              route: routePath,
+              category: cat as TestCategory,
+              count: groupCases.length,
+            });
+            visibleNodes.set(clId, {
+              id: clId,
+              kind: 'cluster',
+              label: `${cat} · ${groupCases.length} ${groupCases.length === 1 ? 'case' : 'cases'}`,
+              subtitle: routePath,
+              status: clusterStatus,
+              category: cat as TestCategory,
+              route: routePath,
+              parentRouteId: rn.id,
+              parentClusterId: clId,
+              clusterCount: groupCases.length,
+              clusterBlocked: blocked,
+              clusterMissed: missed,
+              clusterFp: fp,
+              clusterDeadEnd: deadEnd,
+              clusterInFlight: inFlight,
+              expanded: true,
+              rationale: `Expanded ${cat} cluster on ${routePath}. Click to collapse back.`,
+            });
+            visibleEdges.push({
+              id: `ve:cl:${rn.id}->${clId}`,
+              source: rn.id,
+              target: clId,
+              kind: 'tested-on',
+            });
+          }
+
+          const parentForCases = shouldCluster && isExpanded ? clId : rn.id;
+          const sliced = groupCases.slice(0, maxExpanded);
+          for (const c of sliced) {
+            visibleNodes.set(c.id, { ...c.data, parentClusterId: shouldCluster ? clId : undefined });
+            visibleEdges.push({
+              id: `ve:test:${parentForCases}->${c.id}`,
+              source: parentForCases,
+              target: c.id,
+              kind: 'tested-on',
+              animated: c.data.status === 'in-flight',
+            });
+          }
+          if (groupCases.length > maxExpanded) {
+            const overflowCount = groupCases.length - maxExpanded;
+            const ovId = clusterNodeId(`${routePath}::${cat}`, 'overflow');
+            for (const c of groupCases.slice(maxExpanded)) {
+              collapsedRedirect.set(c.id, ovId);
+            }
+            visibleNodes.set(ovId, {
+              id: ovId,
+              kind: 'cluster',
+              label: `+${overflowCount} more cases`,
+              subtitle: `${cat} · ${routePath}`,
+              status: 'active',
+              category: cat as TestCategory,
+              route: routePath,
+              parentRouteId: rn.id,
+              parentClusterId: clId,
+              clusterCount: overflowCount,
+              expanded: true,
+              rationale: `Additional ${overflowCount} cases omitted to keep rendering smooth.`,
+            });
+            visibleEdges.push({
+              id: `ve:ov:${parentForCases}->${ovId}`,
+              source: parentForCases,
+              target: ovId,
+              kind: 'tested-on',
+            });
+          }
+        }
+      }
+    }
+
+    // Tier 3: findings (ALWAYS shown individually, never clustered away!)
+    for (const fn of findingNodes) {
+      visibleNodes.set(fn.id, { ...fn.data });
+      const rawParent = fn.parentId ?? rootNodeId();
+      const mappedParent =
+        collapsedRedirect.get(rawParent) ??
+        (visibleNodes.has(rawParent) ? rawParent : fn.data.parentRouteId && visibleNodes.has(fn.data.parentRouteId) ? fn.data.parentRouteId : rootNodeId());
+      visibleEdges.push({
+        id: `ve:find:${mappedParent}->${fn.id}`,
+        source: mappedParent,
+        target: fn.id,
+        kind: 'tested-on',
+        label: fn.data.status === 'false-positive' ? 'FP' : 'miss',
+      });
+    }
+
+    // Tier 4: follow-ups & brain proposals
+    for (const fu of followUpNodes) {
+      visibleNodes.set(fu.id, { ...fu.data });
+      const rawParent = fu.parentId ?? rootNodeId();
+      const mappedParent =
+        collapsedRedirect.get(rawParent) ??
+        (visibleNodes.has(rawParent) ? rawParent : fu.data.parentRouteId && visibleNodes.has(fu.data.parentRouteId) ? fu.data.parentRouteId : rootNodeId());
+      visibleEdges.push({
+        id: `ve:fu:${mappedParent}->${fu.id}`,
+        source: mappedParent,
+        target: fu.id,
+        kind: 'follow-up-of',
+        animated: fu.data.status === 'in-flight',
+      });
+    }
+
+    for (const br of brainNodes) {
+      visibleNodes.set(br.id, { ...br.data });
+      const rawParent = br.parentId ?? rootNodeId();
+      const mappedParent =
+        collapsedRedirect.get(rawParent) ??
+        (visibleNodes.has(rawParent) ? rawParent : br.data.parentRouteId && visibleNodes.has(br.data.parentRouteId) ? br.data.parentRouteId : rootNodeId());
+      visibleEdges.push({
+        id: `ve:br:${mappedParent}->${br.id}`,
+        source: mappedParent,
+        target: br.id,
+        kind: 'proposed-by-brain',
+        label: br.edgeLabel ?? br.data.variationChain,
+        animated: br.data.status === 'in-flight',
+      });
+    }
+  }
+
+  // Hard rendered-node cap (~200) prioritizing target/host, findings, brain, clusters, routes, then cases
+  let cappedCount = 0;
+  if (visibleNodes.size > maxRenderedNodes) {
+    const priorityOf = (d: GraphNodeData): number => {
+      if (d.kind === 'root' || d.kind === 'host') return 0;
+      if (d.kind === 'audit') return 1;
+      if (d.kind === 'finding') return 2;
+      if (d.kind === 'brain' || d.kind === 'followup') return 3;
+      if (d.kind === 'cluster') return 4;
+      if (d.kind === 'route') return 5;
+      if (d.kind === 'port' || d.kind === 'service') return 6;
+      return 7;
+    };
+
+    const sortedEntries = Array.from(visibleNodes.entries()).sort((a, b) => {
+      const pDiff = priorityOf(a[1]) - priorityOf(b[1]);
+      if (pDiff !== 0) return pDiff;
+      return a[0].localeCompare(b[0]);
+    });
+
+    const reserveOverflowSlot = 1;
+    const keepLimit = Math.max(2, maxRenderedNodes - reserveOverflowSlot);
+    const keepIds = new Set<string>(sortedEntries.slice(0, keepLimit).map(([id]) => id));
+    for (const [id] of sortedEntries.slice(keepLimit)) {
+      visibleNodes.delete(id);
+      cappedCount += 1;
+    }
+
+    const capNodeId = 'cluster:__cap_overflow__';
+    visibleNodes.set(capNodeId, {
+      id: capNodeId,
+      kind: 'cluster',
+      label: `+${cappedCount} nodes capped`,
+      subtitle: `limit ${maxRenderedNodes} rendered`,
+      status: 'active',
+      clusterCount: cappedCount,
+      expanded: true,
+      rationale: `${cappedCount} lower-priority nodes were omitted to keep the canvas responsive (cap: ${maxRenderedNodes}). Use filters or expand a single cluster to inspect them.`,
+    });
+    visibleEdges.push({
+      id: `ve:cap:${rootNodeId()}->${capNodeId}`,
+      source: rootNodeId(),
+      target: capNodeId,
+      kind: 'discovered-from',
+      label: 'capped',
+    });
+
+    // Drop edges referencing capped-out endpoints so React Flow stays clean
+    for (let i = visibleEdges.length - 1; i >= 0; i--) {
+      const e = visibleEdges[i]!;
+      if (!keepIds.has(e.source) && e.source !== capNodeId) {
+        visibleEdges.splice(i, 1);
+      } else if (!keepIds.has(e.target) && e.target !== capNodeId) {
+        visibleEdges.splice(i, 1);
       }
     }
   }
 
-  // Tier 3: findings (always visible, re-attached to cluster if parent case is collapsed)
-  for (const fn of findingNodes) {
-    visibleNodes.set(fn.id, { ...fn.data });
-    const rawParent = fn.parentId ?? rootNodeId();
-    const mappedParent = collapsedRedirect.get(rawParent) ?? (visibleNodes.has(rawParent) ? rawParent : fn.data.parentRouteId ?? rootNodeId());
-    visibleEdges.push({
-      id: `ve:find:${mappedParent}->${fn.id}`,
-      source: mappedParent,
-      target: fn.id,
-      kind: 'tested-on',
-      label: fn.data.status === 'false-positive' ? 'FP' : 'miss',
-    });
-  }
-
-  // Tier 4: follow-ups & brain proposals
-  for (const fu of followUpNodes) {
-    visibleNodes.set(fu.id, { ...fu.data });
-    const rawParent = fu.parentId ?? rootNodeId();
-    const mappedParent = collapsedRedirect.get(rawParent) ?? (visibleNodes.has(rawParent) ? rawParent : fu.data.parentRouteId ?? rootNodeId());
-    visibleEdges.push({
-      id: `ve:fu:${mappedParent}->${fu.id}`,
-      source: mappedParent,
-      target: fu.id,
-      kind: 'follow-up-of',
-      animated: fu.data.status === 'in-flight',
-    });
-  }
-
-  for (const br of brainNodes) {
-    visibleNodes.set(br.id, { ...br.data });
-    const rawParent = br.parentId ?? rootNodeId();
-    const mappedParent = collapsedRedirect.get(rawParent) ?? (visibleNodes.has(rawParent) ? rawParent : br.data.parentRouteId ?? rootNodeId());
-    visibleEdges.push({
-      id: `ve:br:${mappedParent}->${br.id}`,
-      source: mappedParent,
-      target: br.id,
-      kind: 'proposed-by-brain',
-      label: br.edgeLabel ?? br.data.variationChain,
-      animated: br.data.status === 'in-flight',
-    });
-  }
-
-  // Apply filter & search dimming (keeping structural nodes legible)
+  // Apply category/status/search dimming (keeping root & host crisp)
   const hasFilter = filters.category !== 'all' || filters.status !== 'all' || query.length > 0;
   let matchingCount = 0;
   for (const [id, data] of visibleNodes.entries()) {
@@ -1159,43 +1399,43 @@ export function computeGraphLayout(
     const catOk =
       filters.category === 'all' ||
       data.kind === 'root' ||
+      data.kind === 'host' ||
       data.kind === 'route' ||
-      data.kind === 'cluster' ||
       data.category === filters.category;
     const statusOk =
       filters.status === 'all' ||
       data.kind === 'root' ||
+      data.kind === 'host' ||
       data.status === filters.status;
     const searchOk = matchesSearch(data, query);
     const matched = catOk && statusOk && searchOk;
-    if (matched && data.kind !== 'root') matchingCount += 1;
+    if (matched && data.kind !== 'root' && data.kind !== 'host') matchingCount += 1;
     data.dimmed = !matched;
-    data.highlighted = query.length > 0 && matched && data.kind !== 'root';
+    data.highlighted = query.length > 0 && matched && data.kind !== 'root' && data.kind !== 'host';
     visibleNodes.set(id, data);
   }
 
-  // Deterministic hierarchical coordinates by tier
+  // Deterministic hierarchical coordinates by tier (wrapping wide tiers cleanly)
   const xStep = 236;
-  const tierY: Record<number, number> = {
+  const maxPerRow = 10;
+  const baseTierY: Record<number, number> = {
     0: 0,
-    1: 150,
-    2: 325,
-    3: 495,
-    4: 665,
+    1: 155,
+    2: 330,
+    3: 505,
+    4: 680,
   };
 
-  const placed: LayoutNode[] = [];
   const tierBuckets: GraphNodeData[][] = [[], [], [], [], []];
 
   for (const data of visibleNodes.values()) {
     if (data.kind === 'root' || data.kind === 'host') tierBuckets[0]!.push(data);
     else if (data.kind === 'route' || data.kind === 'port' || data.kind === 'audit') tierBuckets[1]!.push(data);
-    else if (data.kind === 'case' || data.kind === 'cluster' || data.kind === 'service') tierBuckets[2]!.push(data);
-    else if (data.kind === 'finding') tierBuckets[3]!.push(data);
+    else if (data.kind === 'cluster' || data.kind === 'service') tierBuckets[2]!.push(data);
+    else if (data.kind === 'case' || data.kind === 'finding') tierBuckets[3]!.push(data);
     else tierBuckets[4]!.push(data);
   }
 
-  // Sort child buckets by parent route x-index so edges minimize crossings
   const routeOrder = new Map<string, number>();
   tierBuckets[1]!.sort((a, b) => a.label.localeCompare(b.label));
   tierBuckets[1]!.forEach((r, idx) => routeOrder.set(r.id, idx));
@@ -1210,19 +1450,30 @@ export function computeGraphLayout(
   tierBuckets[3]!.sort(sortByRoute);
   tierBuckets[4]!.sort(sortByRoute);
 
+  const placed: LayoutNode[] = [];
+  let extraYOffset = 0;
   for (let tier = 0; tier < tierBuckets.length; tier++) {
     const bucket = tierBuckets[tier]!;
-    const totalW = Math.max(0, (bucket.length - 1) * xStep);
-    const startX = -totalW / 2;
-    bucket.forEach((data, idx) => {
-      placed.push({
-        id: data.id,
-        x: Math.round(startX + idx * xStep),
-        y: tierY[tier]!,
-        kind: data.kind,
-        data,
+    if (bucket.length === 0) continue;
+    const rows = Math.ceil(bucket.length / maxPerRow);
+    const tierTop = baseTierY[tier]! + extraYOffset;
+    for (let row = 0; row < rows; row++) {
+      const slice = bucket.slice(row * maxPerRow, (row + 1) * maxPerRow);
+      const totalW = Math.max(0, (slice.length - 1) * xStep);
+      const startX = -totalW / 2;
+      slice.forEach((data, idx) => {
+        placed.push({
+          id: data.id,
+          x: Math.round(startX + idx * xStep),
+          y: Math.round(tierTop + row * 124),
+          kind: data.kind,
+          data,
+        });
       });
-    });
+    }
+    if (rows > 1) {
+      extraYOffset += (rows - 1) * 124;
+    }
   }
 
   return {
@@ -1231,6 +1482,9 @@ export function computeGraphLayout(
     totalCaseNodes: caseNodes.length,
     renderedNodes: placed.length,
     clusteredRouteCount,
+    cappedCount,
+    maxRenderedNodes,
+    expandedClusters,
     matchingCount,
   };
 }

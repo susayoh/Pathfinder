@@ -4,8 +4,10 @@ import type { CorpusCase, ExecutedCaseResult, PathfinderReport, StreamedCaseItem
 import {
   computeReportDiff,
   computeRunningStats,
+  computeThroughputAndEta,
   filterCorpusCases,
   formatCorpusCaseRequest,
+  formatEta,
   formatHttpRequest,
   isLoopbackTarget,
   parseTargetInput,
@@ -156,3 +158,16 @@ test('formatHttpRequest and computeReportDiff produce accurate output', () => {
   assert.equal(diff.hasRegression, true);
   assert.equal(diff.newMisses.length, 1);
 });
+
+test('computeThroughputAndEta and formatEta calculate live pace and ETA strings', () => {
+  const start = 1000;
+  const pace = computeThroughputAndEta(50, 200, start, start + 2000);
+  assert.equal(pace.rps, 25);
+  assert.equal(pace.etaMs, 6000);
+  assert.equal(formatEta(pace.etaMs), '6s');
+  assert.equal(formatEta(65_000), '1m 05s');
+  assert.equal(formatEta(400), '<1s');
+  assert.equal(formatEta(0), '0s');
+  assert.equal(formatEta(null), '—');
+});
+

@@ -45,6 +45,7 @@ import {
   type SeverityLevel,
 } from './report/index.js';
 import {
+  defaultExecutionConfigForMode,
   enforceTargetSafety,
   LAB_SCOPE_EXPIRY_DAYS,
   normalizeHttpTargetUrl,
@@ -56,7 +57,14 @@ import {
   serializeEventLine,
   type PathfinderEvent,
 } from './runner/index.js';
-import { renderReconMarkdown, runRecon, type ReconReport } from './recon/index.js';
+import {
+  orderCasesByCategoryPriority,
+  planCorpusFromRecon,
+  renderReconMarkdown,
+  runRecon,
+  type ReconReport,
+  type SmartCorpusPlan,
+} from './recon/index.js';
 import { runSelfTest } from './selftest/index.js';
 import { loadSessionConfig, SessionLoginError, SessionManager } from './session/index.js';
 import { generateVariations } from './variations/index.js';
@@ -626,14 +634,21 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
       }
     : undefined;
 
+  const modeDefaults = defaultExecutionConfigForMode(mode);
+  const effectiveConcurrency = parseNumberFlag(parsed, 'concurrency', modeDefaults.concurrency) ?? modeDefaults.concurrency;
+  const effectiveRps = parseNumberFlag(parsed, 'rps', modeDefaults.rateLimitRps) ?? modeDefaults.rateLimitRps;
+
   let reconReport: ReconReport | undefined;
   if (runReconEnabled && !dryRun) {
     const reconTarget = explicitTarget ?? '127.0.0.1';
     reconReport = await runRecon({
       target: reconTarget,
       ports: getOne(parsed, 'recon-ports') ?? getOne(parsed, 'ports') ?? 'top-1000',
-      concurrency: parseNumberFlag(parsed, 'recon-concurrency', 50),
-      timeoutMs: parseNumberFlag(parsed, 'recon-timeout-ms', 800),
+      concurrency: parseNumberFlag(parsed, 'recon-concurrency', modeDefaults.reconConcurrency),
+      timeoutMs: parseNumberFlag(parsed, 'recon-timeout-ms', mode === 'lab' ? modeDefaults.reconFilteredTimeoutMs : 800),
+      filteredTimeoutMs: modeDefaults.reconFilteredTimeoutMs,
+      openTimeoutMs: modeDefaults.reconOpenTimeoutMs,
+      bannerConcurrency: modeDefaults.bannerConcurrency,
       rateLimitRps: parseNumberFlag(parsed, 'rps', 0),
       serviceChecks: !parsed.booleans.has('no-recon-checks'),
       tlsCheck: parsed.booleans.has('recon-tls'),
@@ -717,13 +732,26 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     allCases = [...allCases, ...mapped.cases];
   }
 
-  const expanded = generateVariations(allCases, {
-    enabled: !parsed.booleans.has('no-variations'),
-    transforms: transforms.length > 0 ? transforms : undefined,
-    includeComposed: !parsed.booleans.has('no-composed'),
-    includeCleanVariations: parsed.booleans.has('include-clean-variations'),
-    maxPerCase: parseNumberFlag(parsed, 'max-variations'),
-  });
+  const loadedCats = Array.from(new Set(loaded.cases.map((c) => c.category)));
+  const smartPlan: SmartCorpusPlan | undefined = reconReport
+    ? planCorpusFromRecon(reconReport, loadedCats)
+    : undefined;
+  if (smartPlan && !quiet) {
+    process.stdout.write(`Smart plan: ${smartPlan.reason}\n`);
+  }
+
+  let expanded = smartPlan?.skipWebCorpus
+    ? []
+    : generateVariations(allCases, {
+        enabled: !parsed.booleans.has('no-variations'),
+        transforms: transforms.length > 0 ? transforms : undefined,
+        includeComposed: !parsed.booleans.has('no-composed'),
+        includeCleanVariations: parsed.booleans.has('include-clean-variations'),
+        maxPerCase: parseNumberFlag(parsed, 'max-variations'),
+      });
+  if (smartPlan && !smartPlan.skipWebCorpus && smartPlan.prioritizedCategories.length > 0) {
+    expanded = orderCasesByCategoryPriority(expanded, smartPlan.prioritizedCategories);
+  }
 
   const retryWithTransforms =
     parsed.booleans.has('retry-with-transforms') && !parsed.booleans.has('no-retry-with-transforms');
@@ -770,9 +798,9 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
   const execution = await runTestCases(expanded, {
     targetUrl,
     safety: { scope, hardAllowlist },
-    concurrency: parseNumberFlag(parsed, 'concurrency', 4),
+    concurrency: effectiveConcurrency,
     workers: parseNumberFlag(parsed, 'workers'),
-    rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
+    rateLimitRps: effectiveRps,
     timeoutMs,
     dryRun,
     useXff,
@@ -812,6 +840,9 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     recon: reconReport,
     authorization: resolvedAuth.authorization,
   });
+  if (smartPlan) {
+    report.smartPlan = smartPlan;
+  }
 
   if (parsed.booleans.has('brain')) {
     const brainConfigPath = getOne(parsed, 'brain-config');

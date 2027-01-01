@@ -106,14 +106,14 @@ export function GraphDetailPanel({
       </div>
 
       <div className="mt-4 space-y-4 text-[12px]">
-        {node.kind === 'cluster' && node.parentRouteId && onToggleCluster && (
+        {node.kind === 'cluster' && (node.parentClusterId || node.parentRouteId) && onToggleCluster && (
           <button
             type="button"
-            onClick={() => onToggleCluster(node.parentRouteId!)}
+            onClick={() => onToggleCluster(node.parentClusterId ?? node.parentRouteId!)}
             className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-[#3a3a3a] bg-[#1a1a1a] px-3 py-2 text-[12px] font-medium text-neutral-100 hover:bg-[#222222]"
           >
             <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-            {node.expanded ? 'Collapse route cluster' : `Expand ${node.clusterCount ?? 0} cases`}
+            {node.expanded ? 'Collapse cluster' : `Expand ${node.clusterCount ?? 0} cases`}
           </button>
         )}
 

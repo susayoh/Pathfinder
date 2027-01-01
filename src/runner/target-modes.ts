@@ -16,6 +16,46 @@ export type TargetMode = (typeof TARGET_MODES)[number];
 export const LAB_SCOPE_EXPIRY_DAYS = 7;
 export const OWNED_SCOPE_EXPIRY_DAYS = 90;
 
+export const CONSERVATIVE_DEFAULT_CONCURRENCY = 4;
+export const CONSERVATIVE_DEFAULT_RPS = 25;
+export const LAB_DEFAULT_CONCURRENCY = 32;
+export const LAB_DEFAULT_RPS = 150;
+
+export interface ExecutionDefaults {
+  concurrency: number;
+  rateLimitRps: number;
+  reconConcurrency: number;
+  reconFilteredTimeoutMs: number;
+  reconOpenTimeoutMs: number;
+  bannerConcurrency: number;
+}
+
+/**
+ * Returns execution defaults for a target mode.
+ * `lab` mode uses higher throughput (32 workers, 150 RPS) and faster filtered timeouts;
+ * `local` and `owned` modes keep conservative defaults (4 workers, 25 RPS).
+ */
+export function defaultExecutionConfigForMode(mode: TargetMode): ExecutionDefaults {
+  if (mode === 'lab') {
+    return {
+      concurrency: LAB_DEFAULT_CONCURRENCY,
+      rateLimitRps: LAB_DEFAULT_RPS,
+      reconConcurrency: 100,
+      reconFilteredTimeoutMs: 250,
+      reconOpenTimeoutMs: 1200,
+      bannerConcurrency: 16,
+    };
+  }
+  return {
+    concurrency: CONSERVATIVE_DEFAULT_CONCURRENCY,
+    rateLimitRps: CONSERVATIVE_DEFAULT_RPS,
+    reconConcurrency: 50,
+    reconFilteredTimeoutMs: 450,
+    reconOpenTimeoutMs: 1500,
+    bannerConcurrency: 16,
+  };
+}
+
 export const CONFIRMATION_STATEMENTS: Record<Exclude<TargetMode, 'local'>, string> = {
   lab: 'I confirm this is an authorized lab/CTF target',
   owned: 'I confirm this is authorized owned/staging infrastructure',

@@ -13,6 +13,7 @@ export type PathfinderEventType =
   | 'brain:proposal'
   | 'budget:exhausted'
   | 'recon:start'
+  | 'recon:phase'
   | 'recon:port'
   | 'recon:service'
   | 'recon:exposure'
@@ -83,6 +84,8 @@ export interface CaseResultEvent {
   reason: string;
   statusCode?: number;
   latencyMs: number;
+  throughputRps?: number;
+  etaMs?: number | null;
   route: string;
   workerId?: number;
   request: EventRequestSnapshot;
@@ -180,6 +183,17 @@ export interface ReconStartEvent {
   host: string;
   preset: string;
   totalPorts: number;
+}
+
+export interface ReconPhaseEvent {
+  type: 'recon:phase';
+  ts: string;
+  host: string;
+  phase: 'fast' | 'remainder';
+  portsScanned: number;
+  openCount: number;
+  httpCount: number;
+  durationMs: number;
 }
 
 export interface ReconPortEvent {
@@ -297,6 +311,7 @@ export type PathfinderEvent =
   | BrainProposalEvent
   | BudgetExhaustedEvent
   | ReconStartEvent
+  | ReconPhaseEvent
   | ReconPortEvent
   | ReconServiceEvent
   | ReconExposureEvent

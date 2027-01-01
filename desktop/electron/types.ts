@@ -652,6 +652,8 @@ export type PathfinderEvent =
       reason: string;
       statusCode?: number;
       latencyMs: number;
+      throughputRps?: number;
+      etaMs?: number | null;
       route: string;
       request: GraphEventRequest;
       bodyPreview?: string;
@@ -730,6 +732,16 @@ export type PathfinderEvent =
       host: string;
       preset: string;
       totalPorts: number;
+    }
+  | {
+      type: 'recon:phase';
+      ts: string;
+      host: string;
+      phase: 'fast' | 'remainder';
+      portsScanned: number;
+      openCount: number;
+      httpCount: number;
+      durationMs: number;
     }
   | {
       type: 'recon:port';

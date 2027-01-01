@@ -76,9 +76,20 @@ export function SetupView({
 
   function selectTargetMode(nextMode: TargetMode) {
     if (nextMode === targetMode) return;
+    let nextConcurrency = config.concurrency;
+    let nextRps = config.rateLimitRps;
+    if (nextMode === 'lab') {
+      nextConcurrency = 32;
+      nextRps = 150;
+    } else if (targetMode === 'lab') {
+      if (config.concurrency === 32) nextConcurrency = 4;
+      if (config.rateLimitRps === 150) nextRps = 25;
+    }
     onConfigChange({
       ...config,
       targetMode: nextMode,
+      concurrency: nextConcurrency,
+      rateLimitRps: nextRps,
       authorizationConfirmed: false,
     });
   }

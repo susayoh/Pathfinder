@@ -6,6 +6,7 @@ import type { ChainPlan } from '../lab/chain-planner.js';
 import type { LabSessionRecord } from '../lab/types.js';
 import type { MemoryStoreSummary } from '../memory/store.js';
 import type { ReconReport } from '../recon/engine.js';
+import type { SmartCorpusPlan } from '../recon/planner.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
 import type { TargetAuthorizationRecord } from '../runner/target-modes.js';
 import type { CoverageMatrix } from './coverage-matrix.js';
@@ -159,6 +160,7 @@ export interface PathfinderReport {
   followUps?: FollowUpResult[];
   brainSummary?: BrainReportSummary;
   recon?: ReconReport;
+  smartPlan?: SmartCorpusPlan;
   memorySummary?: MemoryStoreSummary;
   labSessions?: LabSessionRecord[];
   chainPlans?: ChainPlan[];

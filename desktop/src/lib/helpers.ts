@@ -283,3 +283,55 @@ export function formatDurationMs(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(2)}s`;
 }
+
+export interface ThroughputEta {
+  elapsedMs: number;
+  rps: number;
+  etaMs: number | null;
+}
+
+/**
+ * Computes live throughput (req/s) and estimated remaining time (ms) from completed/total progress.
+ */
+export function computeThroughputAndEta(
+  completed: number,
+  total: number,
+  startedAtMs: number | null,
+  nowMs: number = Date.now(),
+): ThroughputEta {
+  if (startedAtMs === null || !Number.isFinite(startedAtMs) || startedAtMs <= 0) {
+    return { elapsedMs: 0, rps: 0, etaMs: null };
+  }
+  const elapsedMs = Math.max(1, nowMs - startedAtMs);
+  if (completed <= 0) {
+    return { elapsedMs, rps: 0, etaMs: null };
+  }
+  const rps = Math.round((completed / (elapsedMs / 1000)) * 10) / 10;
+  if (total <= 0) {
+    return { elapsedMs, rps, etaMs: null };
+  }
+  if (completed >= total) {
+    return { elapsedMs, rps, etaMs: 0 };
+  }
+  const ratePerMs = completed / elapsedMs;
+  return {
+    elapsedMs,
+    rps,
+    etaMs: Math.round((total - completed) / ratePerMs),
+  };
+}
+
+export function formatEta(etaMs: number | null | undefined): string {
+  if (etaMs === null || etaMs === undefined || !Number.isFinite(etaMs) || etaMs < 0) return '—';
+  if (etaMs === 0) return '0s';
+  if (etaMs < 1000) return '<1s';
+  const totalSec = Math.ceil(etaMs / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return `${mins}m ${String(secs).padStart(2, '0')}s`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hrs}h ${String(remMins).padStart(2, '0')}m`;
+}
+

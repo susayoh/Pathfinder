@@ -50,6 +50,7 @@ export function App() {
   const [runStatusMessage, setRunStatusMessage] = useState('Idle — ready to run');
   const [runCompleted, setRunCompleted] = useState(0);
   const [runTotal, setRunTotal] = useState(0);
+  const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(null);
   const [streamItems, setStreamItems] = useState<StreamedCaseItem[]>([]);
   const [graphEvents, setGraphEvents] = useState<PathfinderEvent[]>([]);
   const [workerStatuses, setWorkerStatuses] = useState<
@@ -144,6 +145,7 @@ export function App() {
     setWorkerStatuses({});
     setRunCompleted(0);
     setRunTotal(cfg.mode === 'demo' ? 20 : corpus.totalCases);
+    setRunStartedAtMs(Date.now());
     setRunStatusMessage('Launching Pathfinder run...');
     setRunning(true);
     setView('live');
@@ -290,6 +292,7 @@ export function App() {
               running={running}
               completed={runCompleted}
               total={runTotal}
+              startedAtMs={runStartedAtMs}
               statusMessage={runStatusMessage}
               items={streamItems}
               workerStatuses={Object.values(workerStatuses).sort((a, b) => a.workerId - b.workerId)}
@@ -304,6 +307,9 @@ export function App() {
             <GraphView
               liveEvents={graphEvents}
               running={running}
+              runStartedAtMs={runStartedAtMs}
+              runCompleted={runCompleted}
+              runTotal={runTotal}
               history={history}
               selectedHistoryId={selectedHistoryId}
             />

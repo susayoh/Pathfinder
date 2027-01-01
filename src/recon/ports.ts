@@ -14,7 +14,24 @@ export interface PortScanOptions {
   concurrency?: number;
   rateLimitRps?: number;
   timeoutMs?: number;
+  /** Shorter timeout used when probes appear filtered/dropped (adaptive mode). */
+  filteredTimeoutMs?: number;
+  /** Enable adaptive connect timeout adjustment based on observed filtered ratio. */
+  adaptiveTimeout?: boolean;
   onResult?: (result: PortScanResult, completed: number, total: number) => void;
+}
+
+export interface TwoPhasePortPlan {
+  fastPorts: number[];
+  remainingPorts: number[];
+}
+
+export interface AdaptiveTimeoutInputs {
+  baseTimeoutMs: number;
+  filteredTimeoutMs?: number;
+  observedCompleted: number;
+  observedFiltered: number;
+  observedOpen: number;
 }
 
 /**
@@ -48,6 +65,63 @@ function buildTop1000Ports(): number[] {
 
 export const TOP_100_PORTS: readonly number[] = PRIORITY_PORTS.slice(0, 100).sort((a, b) => a - b);
 export const TOP_1000_PORTS: readonly number[] = buildTop1000Ports();
+const TOP_100_SET = new Set<number>(TOP_100_PORTS);
+
+/**
+ * Splits a requested port list into two phases:
+ * - `fastPorts`: high-frequency `top-100` ports (reported immediately)
+ * - `remainingPorts`: all remaining ports (scanned in phase 2 / background)
+ */
+export function partitionPortsTwoPhase(ports: readonly number[]): TwoPhasePortPlan {
+  const seen = new Set<number>();
+  const fastPorts: number[] = [];
+  const remainingPorts: number[] = [];
+
+  for (const port of ports) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || seen.has(port)) continue;
+    seen.add(port);
+    if (TOP_100_SET.has(port)) {
+      fastPorts.push(port);
+    } else {
+      remainingPorts.push(port);
+    }
+  }
+
+  fastPorts.sort((a, b) => a - b);
+  remainingPorts.sort((a, b) => a - b);
+
+  // If the user explicitly passed a small custom list with zero top-100 ports, run it all in phase 1.
+  if (fastPorts.length === 0 && remainingPorts.length <= 100) {
+    return { fastPorts: remainingPorts, remainingPorts: [] };
+  }
+
+  return { fastPorts, remainingPorts };
+}
+
+/**
+ * Computes an adaptive TCP connect timeout:
+ * - Keeps `baseTimeoutMs` initially (or when open/responsive ports dominate).
+ * - Lowers connect wait toward `filteredTimeoutMs` once many filtered/timed-out probes are observed
+ *   so firewalled hosts do not stall the scan.
+ */
+export function computeAdaptiveConnectTimeout(inputs: AdaptiveTimeoutInputs): number {
+  const base = Math.max(50, Math.min(30_000, Math.round(inputs.baseTimeoutMs)));
+  const floor = Math.max(
+    50,
+    Math.min(base, Math.round(inputs.filteredTimeoutMs ?? Math.min(base, 250))),
+  );
+  if (inputs.observedCompleted < 8) {
+    return base;
+  }
+  const filteredRatio = inputs.observedFiltered / inputs.observedCompleted;
+  if (filteredRatio >= 0.7) {
+    return floor;
+  }
+  if (filteredRatio >= 0.4) {
+    return Math.round(floor + (base - floor) * 0.45);
+  }
+  return base;
+}
 
 export function fullPortRange(): number[] {
   const ports = new Array<number>(65535);
@@ -178,8 +252,8 @@ export function scanPort(host: string, port: number, timeoutMs = 800): Promise<P
 }
 
 /**
- * Scans a list of TCP ports using plain connect() sockets with bounded concurrency
- * and optional RPS pacing.
+ * Scans a list of TCP ports using plain connect() sockets with bounded concurrency,
+ * optional RPS pacing, and optional adaptive timeouts for filtered hosts.
  */
 export async function scanPorts(
   host: string,
@@ -188,13 +262,16 @@ export async function scanPorts(
 ): Promise<PortScanResult[]> {
   if (ports.length === 0) return [];
   const concurrency = Math.max(1, Math.min(200, Math.floor(options.concurrency ?? 50)));
-  const timeoutMs = Math.max(50, Math.min(30_000, Math.floor(options.timeoutMs ?? 800)));
+  const baseTimeoutMs = Math.max(50, Math.min(30_000, Math.floor(options.timeoutMs ?? 800)));
+  const adaptiveTimeout = options.adaptiveTimeout !== false;
   const rps = options.rateLimitRps ?? 0;
   const minIntervalMs = rps > 0 ? 1000 / rps : 0;
 
   const results: PortScanResult[] = new Array(ports.length);
   let nextIdx = 0;
   let completed = 0;
+  let filteredObserved = 0;
+  let openObserved = 0;
   let nextAllowedAt = nowMs();
 
   async function pace(): Promise<void> {
@@ -215,9 +292,20 @@ export async function scanPorts(
       if (idx >= ports.length) return;
       const port = ports[idx]!;
       await pace();
-      const res = await scanPort(host, port, timeoutMs);
+      const effectiveTimeoutMs = adaptiveTimeout
+        ? computeAdaptiveConnectTimeout({
+            baseTimeoutMs,
+            filteredTimeoutMs: options.filteredTimeoutMs,
+            observedCompleted: completed,
+            observedFiltered: filteredObserved,
+            observedOpen: openObserved,
+          })
+        : baseTimeoutMs;
+      const res = await scanPort(host, port, effectiveTimeoutMs);
       results[idx] = res;
       completed += 1;
+      if (res.state === 'filtered') filteredObserved += 1;
+      if (res.state === 'open') openObserved += 1;
       options.onResult?.(res, completed, ports.length);
     }
   });

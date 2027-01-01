@@ -109,7 +109,7 @@ export function ExplorationNode({ data, selected }: NodeProps<ExplorationFlowNod
         <span className={`shrink-0 ${statusStyle.text}`}>
           {data.kind === 'cluster'
             ? data.expanded
-              ? 'expanded'
+              ? 'click to collapse'
               : 'click to expand'
             : data.status === 'blocked' && data.category === 'clean'
               ? 'allowed ok'
@@ -136,11 +136,12 @@ export function ExplorationNode({ data, selected }: NodeProps<ExplorationFlowNod
       )}
 
       {data.kind === 'cluster' && typeof data.clusterCount === 'number' && (
-        <div className="mt-1.5 flex items-center gap-2 border-t border-[#242424] pt-1.5 font-mono text-[10px] tabular-nums">
-          <span className="text-emerald-400">{data.clusterBlocked ?? 0} ok</span>
-          {(data.clusterMissed ?? 0) > 0 && (
-            <span className="text-red-400">{data.clusterMissed} miss</span>
-          )}
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-[#242424] pt-1.5 font-mono text-[10px] tabular-nums">
+          <span className="text-neutral-300">{data.clusterCount} total</span>
+          <span className="text-emerald-400">{data.clusterBlocked ?? 0} blk</span>
+          <span className={(data.clusterMissed ?? 0) > 0 ? 'text-red-400' : 'text-neutral-500'}>
+            {data.clusterMissed ?? 0} miss
+          </span>
           {(data.clusterFp ?? 0) > 0 && (
             <span className="text-amber-400">{data.clusterFp} fp</span>
           )}

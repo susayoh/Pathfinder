@@ -38,7 +38,7 @@ import {
 } from '../session/manager.js';
 import { nowEventTs, normalizeRouteFromPath, type PathfinderEventSink } from './events.js';
 import { sendRequest, type HttpSendResult } from './http-client.js';
-import { AsyncRateLimiter } from './rate-limiter.js';
+import { HostRateLimiter } from './rate-limiter.js';
 import { enforceTargetSafety, type TargetSafetyOptions, type VerifiedTarget } from './safety.js';
 import { evaluateVerdict, type ActualOutcome, type FailureKind, type VerdictOptions } from './verdict.js';
 
@@ -185,10 +185,51 @@ export interface RunnerOptions {
   followUpRules?: FollowUpRulesConfig;
   /** Maximum total follow-up HTTP requests sent during the run (default: 15). */
   followUpBudget?: number;
+  /** Optional expected total count when passing a streaming Iterable/AsyncIterable of cases. */
+  totalPlanned?: number;
   verdictOptions?: VerdictOptions;
   onProgress?: (completed: number, total: number, latest: ExecutedCaseResult) => void;
   /** Optional structured JSON-lines event sink for live exploration graphs (--events). */
   onEvent?: PathfinderEventSink;
+}
+
+export type TestCaseStream =
+  | readonly ExpandedTestCase[]
+  | Iterable<ExpandedTestCase>
+  | AsyncIterable<ExpandedTestCase>;
+
+function isCaseArray(input: TestCaseStream): input is readonly ExpandedTestCase[] {
+  return Array.isArray(input);
+}
+
+function computeProgressMetrics(
+  completed: number,
+  total: number,
+  startedAtMs: number,
+): { throughputRps: number; etaMs: number | null } {
+  const elapsedMs = Math.max(1, Date.now() - startedAtMs);
+  const throughputRps = Math.round((completed / (elapsedMs / 1000)) * 10) / 10;
+  if (total <= 0 || completed <= 0 || completed >= total) {
+    return { throughputRps, etaMs: completed >= total && total > 0 ? 0 : null };
+  }
+  const ratePerMs = completed / elapsedMs;
+  const remaining = total - completed;
+  return { throughputRps, etaMs: Math.round(remaining / ratePerMs) };
+}
+
+async function materializeCases(input: TestCaseStream): Promise<ExpandedTestCase[]> {
+  if (isCaseArray(input)) return [...input];
+  const out: ExpandedTestCase[] = [];
+  if (Symbol.asyncIterator in input) {
+    for await (const item of input as AsyncIterable<ExpandedTestCase>) {
+      out.push(item);
+    }
+  } else {
+    for (const item of input as Iterable<ExpandedTestCase>) {
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 export interface RunExecutionOutput {
@@ -248,11 +289,12 @@ function docIpForIndex(index: number): string {
 }
 
 export async function runTestCases(
-  cases: readonly ExpandedTestCase[],
+  caseInput: TestCaseStream,
   options: RunnerOptions,
 ): Promise<RunExecutionOutput> {
   // Always enforce safety BEFORE opening any socket (even during dry-run so invalid targets fail fast).
   const target = enforceTargetSafety(options.targetUrl, options.safety);
+  const hostKey = target.url.host.toLowerCase();
 
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
@@ -271,18 +313,26 @@ export async function runTestCases(
     ? (options.errorSignatures ?? loadErrorSignatures())
     : undefined;
 
-  const workerCountPlanned = Math.min(concurrency, Math.max(1, cases.length));
+  const isArrayInput = isCaseArray(caseInput);
+  const plannedTotal = isArrayInput
+    ? caseInput.length
+    : Math.max(0, Math.floor(options.totalPlanned ?? 0));
+
+  const workerCountPlanned = isArrayInput
+    ? Math.min(concurrency, Math.max(1, caseInput.length))
+    : concurrency;
   const emit = options.onEvent;
   emit?.({
     type: 'run:start',
     ts: startedAt,
     target: target.url.origin,
     dryRun,
-    totalPlanned: cases.length,
+    totalPlanned: plannedTotal,
     workerCount: workerCountPlanned,
   });
 
   if (dryRun) {
+    const cases = await materializeCases(caseInput);
     const results: ExecutedCaseResult[] = cases.map((tc, idx) => {
       const headers = options.useXff
         ? [...tc.request.headers, { name: 'X-Forwarded-For', value: docIpForIndex(idx) }]
@@ -336,22 +386,94 @@ export async function runTestCases(
     };
   }
 
+  // Pre-materialize only when response analysis needs baseline routes before workers run.
+  const materializedCases = analyzeEnabled ? await materializeCases(caseInput) : isArrayInput ? caseInput : null;
+
   // Track already-planned wire fingerprints per base case so retries never re-send identical requests.
   const sentFingerprintsByBaseCase = new Map<string, Set<string>>();
-  if (retryEnabled) {
-    for (const tc of cases) {
+  if (retryEnabled && materializedCases) {
+    for (const tc of materializedCases) {
       const set = sentFingerprintsByBaseCase.get(tc.baseCase.id) ?? new Set<string>();
       set.add(requestFingerprint(tc.request));
       sentFingerprintsByBaseCase.set(tc.baseCase.id, set);
     }
   }
 
-  const limiter = new AsyncRateLimiter(rateLimitRps);
-  const results = new Array<ExecutedCaseResult>(cases.length);
+  const hostLimiter = new HostRateLimiter(rateLimitRps);
+  const results: ExecutedCaseResult[] = materializedCases ? new Array<ExecutedCaseResult>(materializedCases.length) : [];
   let nextIndex = 0;
   let completed = 0;
+  let discoveredCount = materializedCases ? materializedCases.length : plannedTotal;
   let rateLimitHits = 0;
-  let xffCursor = cases.length;
+  let xffCursor = materializedCases ? materializedCases.length : Math.max(plannedTotal, 10000);
+
+  // Streaming pull cursor: workers pull cases from arrays OR sync/async iterables as soon as yielded.
+  let iteratorDone = false;
+  let asyncPullChain: Promise<void> = Promise.resolve();
+  const asyncIter: AsyncIterator<ExpandedTestCase> | null =
+    !materializedCases && Symbol.asyncIterator in caseInput
+      ? (caseInput as AsyncIterable<ExpandedTestCase>)[Symbol.asyncIterator]()
+      : null;
+  const syncIter: Iterator<ExpandedTestCase> | null =
+    !materializedCases && !asyncIter
+      ? (caseInput as Iterable<ExpandedTestCase>)[Symbol.iterator]()
+      : null;
+
+  async function pullNextCase(): Promise<{ idx: number; tc: ExpandedTestCase } | null> {
+    if (materializedCases) {
+      const idx = nextIndex;
+      if (idx >= materializedCases.length) return null;
+      nextIndex += 1;
+      return { idx, tc: materializedCases[idx]! };
+    }
+    if (syncIter) {
+      if (iteratorDone) return null;
+      const step = syncIter.next();
+      if (step.done) {
+        iteratorDone = true;
+        return null;
+      }
+      const idx = nextIndex;
+      nextIndex += 1;
+      if (idx + 1 > discoveredCount) discoveredCount = idx + 1;
+      if (retryEnabled) {
+        const set = sentFingerprintsByBaseCase.get(step.value.baseCase.id) ?? new Set<string>();
+        set.add(requestFingerprint(step.value.request));
+        sentFingerprintsByBaseCase.set(step.value.baseCase.id, set);
+      }
+      return { idx, tc: step.value };
+    }
+    if (asyncIter) {
+      let pulled: { idx: number; tc: ExpandedTestCase } | null = null;
+      const prev = asyncPullChain;
+      let release!: () => void;
+      asyncPullChain = new Promise<void>((res) => {
+        release = res;
+      });
+      await prev;
+      try {
+        if (iteratorDone) return null;
+        const step = await asyncIter.next();
+        if (step.done) {
+          iteratorDone = true;
+          return null;
+        }
+        const idx = nextIndex;
+        nextIndex += 1;
+        if (idx + 1 > discoveredCount) discoveredCount = idx + 1;
+        if (retryEnabled) {
+          const set = sentFingerprintsByBaseCase.get(step.value.baseCase.id) ?? new Set<string>();
+          set.add(requestFingerprint(step.value.request));
+          sentFingerprintsByBaseCase.set(step.value.baseCase.id, set);
+        }
+        pulled = { idx, tc: step.value };
+      } finally {
+        release();
+      }
+      return pulled;
+    }
+    return null;
+  }
 
   interface RouteBaseline {
     routeKey: string;
@@ -364,10 +486,10 @@ export async function runTestCases(
   }
 
   const routeBaselines = new Map<string, RouteBaseline>();
-  if (analyzeEnabled) {
+  if (analyzeEnabled && materializedCases) {
     // Collect clean baseline responses & timing samples once per unique (method, path) route.
     const uniqueRoutes = new Map<string, ResolvedRequest>();
-    for (const tc of cases) {
+    for (const tc of materializedCases) {
       const key = routeKeyForCase(tc);
       if (uniqueRoutes.has(key)) continue;
       const cleanReq: ResolvedRequest = {
@@ -385,7 +507,7 @@ export async function runTestCases(
       const latencies: number[] = [];
       let snapshot: HttpResponseSnapshot | undefined;
       for (let s = 0; s < baselineSamplesPerRoute; s++) {
-        await limiter.acquire();
+        await hostLimiter.acquire(hostKey);
         const extraHeaders: RawHeader[] = options.useXff
           ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
           : [];
@@ -438,7 +560,7 @@ export async function runTestCases(
     let appliedBackoffMs: number | undefined;
 
     for (const candidate of plan.candidates) {
-      await limiter.acquire();
+      await hostLimiter.acquire(hostKey);
 
       const retryExtraHeaders: RawHeader[] = options.useXff
         ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
@@ -504,7 +626,7 @@ export async function runTestCases(
       if (isBan) {
         rateLimitHits += 1;
         appliedBackoffMs = computeBackoffMs(response, retryBackoffMs, rateLimitHits);
-        limiter.backoff(appliedBackoffMs);
+        hostLimiter.backoff(hostKey, appliedBackoffMs);
         stoppedReason = 'rate-limited';
         emit?.({
           type: 'brain:proposal',
@@ -586,9 +708,8 @@ export async function runTestCases(
   async function worker(workerId: number): Promise<void> {
     let workerCompleted = 0;
     while (true) {
-      const idx = nextIndex;
-      nextIndex += 1;
-      if (idx >= cases.length) {
+      const next = await pullNextCase();
+      if (!next) {
         emit?.({
           type: 'worker:status',
           ts: nowEventTs(),
@@ -599,7 +720,7 @@ export async function runTestCases(
         return;
       }
 
-      const tc = cases[idx]!;
+      const { idx, tc } = next;
       const caseRoute = normalizeRouteFromPath(tc.request.rawPath);
       emit?.({
         type: 'worker:status',
@@ -611,7 +732,7 @@ export async function runTestCases(
         currentRoute: caseRoute,
       });
 
-      await limiter.acquire();
+      await hostLimiter.acquire(hostKey);
 
       const extraHeaders: RawHeader[] = [];
       if (options.useXff) {
@@ -663,7 +784,7 @@ export async function runTestCases(
             const refreshed = await session.reloginIfExpired(observedGen);
             caseSession.reloginSucceeded = refreshed;
             if (refreshed) {
-              await limiter.acquire();
+              await hostLimiter.acquire(hostKey);
               const retryHeaders: RawHeader[] = [
                 ...extraHeaders,
                 ...session.getRequestHeaders(reqUrl),
@@ -690,7 +811,7 @@ export async function runTestCases(
 
       if (isRateLimitOrBanResponse(response)) {
         rateLimitHits += 1;
-        limiter.backoff(computeBackoffMs(response, retryBackoffMs, rateLimitHits));
+        hostLimiter.backoff(hostKey, computeBackoffMs(response, retryBackoffMs, rateLimitHits));
       }
 
       const rawFinalHeaders =
@@ -783,11 +904,13 @@ export async function runTestCases(
       results[idx] = item;
       completed += 1;
       workerCompleted += 1;
+      const reportTotal = materializedCases ? materializedCases.length : Math.max(discoveredCount, completed);
+      const { throughputRps, etaMs } = computeProgressMetrics(completed, reportTotal, startedAtMs);
       emit?.({
         type: 'case:result',
         ts: nowEventTs(),
         completed,
-        total: cases.length,
+        total: reportTotal,
         id: item.id,
         baseCaseId: item.baseCaseId,
         name: item.name,
@@ -801,6 +924,8 @@ export async function runTestCases(
         reason: item.reason,
         statusCode: item.statusCode,
         latencyMs: item.latencyMs,
+        throughputRps,
+        etaMs,
         route: caseRoute,
         workerId,
         request: item.request,
@@ -824,7 +949,7 @@ export async function runTestCases(
           bodyPreview: item.bodyPreview,
         });
       }
-      options.onProgress?.(completed, cases.length, item);
+      options.onProgress?.(completed, reportTotal, item);
     }
   }
 
@@ -895,7 +1020,7 @@ export async function runTestCases(
             },
           });
 
-          await limiter.acquire();
+          await hostLimiter.acquire(hostKey);
           const extraHeaders: RawHeader[] = options.useXff
             ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
             : [];

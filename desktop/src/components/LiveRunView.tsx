@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, Play, Square } from 'lucide-react';
 import type { StreamedCaseItem } from '../../electron/types';
-import { computeRunningStats, formatPct } from '../lib/helpers';
+import { computeRunningStats, computeThroughputAndEta, formatEta, formatPct } from '../lib/helpers';
 
 interface WorkerStatusEntry {
   workerId: number;
@@ -14,6 +14,7 @@ interface LiveRunViewProps {
   running: boolean;
   completed: number;
   total: number;
+  startedAtMs?: number | null;
   statusMessage: string;
   items: StreamedCaseItem[];
   workerStatuses?: WorkerStatusEntry[];
@@ -27,6 +28,7 @@ export function LiveRunView({
   running,
   completed,
   total,
+  startedAtMs = null,
   statusMessage,
   items,
   workerStatuses = [],
@@ -39,6 +41,10 @@ export function LiveRunView({
 
   const stats = useMemo(() => computeRunningStats(items), [items]);
   const progressPct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+  const pace = useMemo(
+    () => computeThroughputAndEta(completed, total, startedAtMs),
+    [completed, total, startedAtMs],
+  );
 
   const filtered = useMemo(() => {
     const ordered = [...items].reverse();
@@ -96,6 +102,8 @@ export function LiveRunView({
           <span className="font-medium text-neutral-200">{statusMessage}</span>
           <span className="font-mono text-[12px] tabular-nums text-neutral-300">
             {completed}/{total || 0} ({progressPct}%)
+            {pace.rps > 0 ? ` · ${pace.rps.toFixed(1)} req/s` : ''}
+            {running && pace.etaMs !== null ? ` · ETA ${formatEta(pace.etaMs)}` : ''}
           </span>
         </div>
         <div

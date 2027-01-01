@@ -35,3 +35,47 @@ export class AsyncRateLimiter {
     }
   }
 }
+
+/**
+ * Per-host async rate limiter so concurrent workers targeting different hosts
+ * do not block each other, while requests to the same host respect the configured RPS cap
+ * and share 429/ban backoff signals.
+ */
+export class HostRateLimiter {
+  private readonly requestsPerSecond: number;
+  private readonly limiters = new Map<string, AsyncRateLimiter>();
+
+  constructor(requestsPerSecond: number) {
+    if (!Number.isFinite(requestsPerSecond) || requestsPerSecond < 0) {
+      throw new Error(`Invalid rateLimitRps: ${requestsPerSecond}`);
+    }
+    this.requestsPerSecond = requestsPerSecond;
+  }
+
+  private normalizeHost(host: string): string {
+    return host.trim().toLowerCase() || 'default';
+  }
+
+  private getLimiter(host: string): AsyncRateLimiter {
+    const key = this.normalizeHost(host);
+    let limiter = this.limiters.get(key);
+    if (!limiter) {
+      limiter = new AsyncRateLimiter(this.requestsPerSecond);
+      this.limiters.set(key, limiter);
+    }
+    return limiter;
+  }
+
+  public async acquire(host: string): Promise<void> {
+    await this.getLimiter(host).acquire();
+  }
+
+  public backoff(host: string, delayMs: number): void {
+    this.getLimiter(host).backoff(delayMs);
+  }
+
+  public get trackedHostCount(): number {
+    return this.limiters.size;
+  }
+}
+

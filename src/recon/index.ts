@@ -5,3 +5,4 @@ export * from './exposures.js';
 export * from './tls.js';
 export * from './dns.js';
 export * from './engine.js';
+export * from './planner.js';
