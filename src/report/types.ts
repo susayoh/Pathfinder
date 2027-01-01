@@ -1,0 +1,100 @@
+import type { TestCategory } from '../corpus/schema.js';
+import type { CoverageSummary } from '../coverage/mapper.js';
+import type { ExecutedCaseResult } from '../runner/runner.js';
+
+export interface CategoryMetrics {
+  category: TestCategory;
+  total: number;
+  expectedBlocked: number;
+  blocked: number;
+  missed: number;
+  expectedAllowed: number;
+  allowed: number;
+  falsePositives: number;
+  rateLimited: number;
+  errors: number;
+  unexpectedStatus: number;
+  /** Percentage of expected-blocked requests that were blocked (null when expectedBlocked === 0). */
+  blockRate: number | null;
+  /** Percentage of expected-allowed requests that were allowed (null when expectedAllowed === 0). */
+  allowRate: number | null;
+}
+
+export interface VariationMetrics {
+  variationId: string;
+  variationLabel: string;
+  total: number;
+  expectedBlocked: number;
+  blocked: number;
+  missed: number;
+  falsePositives: number;
+  rateLimited: number;
+  errors: number;
+  blockRate: number | null;
+}
+
+export interface ReportSummary {
+  totalCases: number;
+  totalAttacks: number;
+  attacksBlocked: number;
+  attacksMissed: number;
+  blockRate: number | null;
+  totalClean: number;
+  cleanAllowed: number;
+  falsePositives: number;
+  falsePositiveRate: number | null;
+  rateLimited: number;
+  errors: number;
+  unexpectedStatus: number;
+  latencyMs: {
+    p50: number;
+    p95: number;
+    max: number;
+  };
+}
+
+export interface CategoryDelta {
+  category: TestCategory;
+  previousBlockRate: number | null;
+  currentBlockRate: number | null;
+  delta: number | null;
+  previousMissed: number;
+  currentMissed: number;
+  previousFalsePositives: number;
+  currentFalsePositives: number;
+}
+
+export interface RegressionDiff {
+  baselineGeneratedAt: string;
+  baselineTarget: string;
+  overallBlockRateDelta: number | null;
+  previousBlockRate: number | null;
+  currentBlockRate: number | null;
+  newMisses: ExecutedCaseResult[];
+  fixedMisses: ExecutedCaseResult[];
+  newFalsePositives: ExecutedCaseResult[];
+  fixedFalsePositives: ExecutedCaseResult[];
+  categoryDeltas: CategoryDelta[];
+  hasRegression: boolean;
+}
+
+export interface PathfinderReport {
+  schemaVersion: string;
+  tool: string;
+  generatedAt: string;
+  target: string;
+  authorizedBy: 'loopback-default' | 'scope+allowlist';
+  dryRun: boolean;
+  durationMs: number;
+  summary: ReportSummary;
+  byCategory: CategoryMetrics[];
+  byVariation: VariationMetrics[];
+  coverage?: CoverageSummary;
+  misses: ExecutedCaseResult[];
+  falsePositives: ExecutedCaseResult[];
+  unexpectedStatuses: ExecutedCaseResult[];
+  rateLimited: ExecutedCaseResult[];
+  errors: ExecutedCaseResult[];
+  diff?: RegressionDiff;
+  results: ExecutedCaseResult[];
+}

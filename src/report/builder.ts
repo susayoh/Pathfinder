@@ -1,0 +1,156 @@
+import type { TestCategory } from '../corpus/schema.js';
+import type { CoverageSummary } from '../coverage/mapper.js';
+import type { ExecutedCaseResult, RunExecutionOutput } from '../runner/runner.js';
+import type { CategoryMetrics, PathfinderReport, VariationMetrics } from './types.js';
+
+function roundPct(num: number, den: number): number | null {
+  if (den === 0) return null;
+  return Math.round((num / den) * 10000) / 100;
+}
+
+function percentile(values: number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx]!;
+}
+
+function isMiss(r: ExecutedCaseResult): boolean {
+  return r.expectedVerdict === 'blocked' && r.failureKind === 'miss';
+}
+
+function isFalsePositive(r: ExecutedCaseResult): boolean {
+  return r.expectedVerdict === 'allowed' && r.failureKind === 'false-positive';
+}
+
+function isError(r: ExecutedCaseResult): boolean {
+  return r.failureKind === 'network-error' || r.failureKind === 'timeout';
+}
+
+export function buildReport(
+  execution: RunExecutionOutput,
+  options: { coverage?: CoverageSummary; generatedAt?: string } = {},
+): PathfinderReport {
+  const results = execution.results;
+  const misses = results.filter(isMiss);
+  const falsePositives = results.filter(isFalsePositive);
+  const unexpectedStatuses = results.filter((r) => r.failureKind === 'unexpected-status');
+  const rateLimited = results.filter((r) => r.failureKind === 'rate-limited');
+  const errors = results.filter(isError);
+
+  const attacks = results.filter((r) => r.expectedVerdict === 'blocked');
+  const clean = results.filter((r) => r.expectedVerdict === 'allowed');
+  const attacksBlocked = attacks.filter((r) => r.actualOutcome === 'blocked').length;
+  const cleanAllowed = clean.filter((r) => r.actualOutcome === 'allowed').length;
+
+  const latencies = results.map((r) => r.latencyMs).filter((ms) => Number.isFinite(ms) && ms >= 0);
+
+  const categoryBuckets = new Map<TestCategory, ExecutedCaseResult[]>();
+  const variationBuckets = new Map<string, { label: string; items: ExecutedCaseResult[] }>();
+
+  for (const r of results) {
+    const catList = categoryBuckets.get(r.category) ?? [];
+    catList.push(r);
+    categoryBuckets.set(r.category, catList);
+
+    const varBucket = variationBuckets.get(r.variationId) ?? { label: r.variationLabel, items: [] };
+    varBucket.items.push(r);
+    variationBuckets.set(r.variationId, varBucket);
+  }
+
+  const byCategory: CategoryMetrics[] = Array.from(categoryBuckets.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([category, items]) => {
+      const catAttacks = items.filter((r) => r.expectedVerdict === 'blocked');
+      const catClean = items.filter((r) => r.expectedVerdict === 'allowed');
+      const blocked = catAttacks.filter((r) => r.actualOutcome === 'blocked').length;
+      const missed = catAttacks.filter(isMiss).length;
+      const allowed = catClean.filter((r) => r.actualOutcome === 'allowed').length;
+      const fps = catClean.filter(isFalsePositive).length;
+      const rl = items.filter((r) => r.failureKind === 'rate-limited').length;
+      const errs = items.filter(isError).length;
+      const unexpected = items.filter((r) => r.failureKind === 'unexpected-status').length;
+
+      return {
+        category,
+        total: items.length,
+        expectedBlocked: catAttacks.length,
+        blocked,
+        missed,
+        expectedAllowed: catClean.length,
+        allowed,
+        falsePositives: fps,
+        rateLimited: rl,
+        errors: errs,
+        unexpectedStatus: unexpected,
+        blockRate: roundPct(blocked, catAttacks.length),
+        allowRate: roundPct(allowed, catClean.length),
+      };
+    });
+
+  const byVariation: VariationMetrics[] = Array.from(variationBuckets.entries())
+    .sort(([a], [b]) => {
+      if (a === 'identity') return -1;
+      if (b === 'identity') return 1;
+      return a.localeCompare(b);
+    })
+    .map(([variationId, { label, items }]) => {
+      const vAttacks = items.filter((r) => r.expectedVerdict === 'blocked');
+      const blocked = vAttacks.filter((r) => r.actualOutcome === 'blocked').length;
+      const missed = vAttacks.filter(isMiss).length;
+      const fps = items.filter(isFalsePositive).length;
+      const rl = items.filter((r) => r.failureKind === 'rate-limited').length;
+      const errs = items.filter(isError).length;
+
+      return {
+        variationId,
+        variationLabel: label,
+        total: items.length,
+        expectedBlocked: vAttacks.length,
+        blocked,
+        missed,
+        falsePositives: fps,
+        rateLimited: rl,
+        errors: errs,
+        blockRate: roundPct(blocked, vAttacks.length),
+      };
+    });
+
+  return {
+    schemaVersion: '1.0.0',
+    tool: 'pathfinder',
+    generatedAt: options.generatedAt ?? execution.finishedAt,
+    target: execution.target.url.origin,
+    authorizedBy: execution.target.authorizedBy,
+    dryRun: execution.dryRun,
+    durationMs: execution.durationMs,
+    summary: {
+      totalCases: results.length,
+      totalAttacks: attacks.length,
+      attacksBlocked,
+      attacksMissed: misses.length,
+      blockRate: roundPct(attacksBlocked, attacks.length),
+      totalClean: clean.length,
+      cleanAllowed,
+      falsePositives: falsePositives.length,
+      falsePositiveRate: roundPct(falsePositives.length, clean.length),
+      rateLimited: rateLimited.length,
+      errors: errors.length,
+      unexpectedStatus: unexpectedStatuses.length,
+      latencyMs: {
+        p50: percentile(latencies, 50),
+        p95: percentile(latencies, 95),
+        max: latencies.length > 0 ? Math.max(...latencies) : 0,
+      },
+    },
+    byCategory,
+    byVariation,
+    coverage: options.coverage,
+    misses,
+    falsePositives,
+    unexpectedStatuses,
+    rateLimited,
+    errors,
+    results,
+  };
+}
