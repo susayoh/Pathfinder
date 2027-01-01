@@ -250,6 +250,35 @@ npm run test:coverage  # Coverage report
 
 ---
 
+## Desktop App (`desktop/`)
+
+Pathfinder includes an optional standalone Electron + React dark-theme desktop front-end under `desktop/`:
+
+- **Run Setup** — Target URL (localhost default), non-localhost scope-file warning & `--allow-host` guard, category checkboxes with live case counts, pipeline toggles (`variations`, `retry-with-transforms`, `analysis`, `follow-up`, `crawl`, `use-xff`), RPS/concurrency/budget controls, and `--session-config` file picker.
+- **Live Run** — Progress bar, running block rate, and streaming color-coded per-case verdicts (`PASS` / `MISS` / `FALSE POS`).
+- **Results** — Executive summary KPIs, per-category block-rate bar chart, severity-sorted findings with copyable HTTP reproduction requests and linked follow-up checks, and per-route coverage matrix.
+- **History** — Locally persisted past runs list, baseline diff selector, regression highlights (`newMisses`, `fixedMisses`, `newFalsePositives`, `fixedFalsePositives`), and category delta table.
+- **Corpus Browser** — Searchable browser over all corpus cases with category counts and injection-point distribution chart.
+
+The desktop app spawns Pathfinder's CLI (`dist/cli.js`) and imports its library (`dist/index.js`) without reimplementing harness logic, and includes a **Demo Mode** so every view is explorable without a live target.
+
+```bash
+# Build Pathfinder core first (required for live runs & full corpus loading)
+npm run build
+
+# Install desktop dependencies, typecheck, and build
+cd desktop
+npm install
+npm run typecheck
+npm run build
+
+# Launch as an Electron desktop app
+npm install -D electron
+npm run electron:start
+```
+
+---
+
 ## License
 
 MIT License — Copyright (c) 2027 susayoh. See [LICENSE](LICENSE).

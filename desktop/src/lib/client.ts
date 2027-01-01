@@ -1,0 +1,273 @@
+import type {
+  CorpusPayload,
+  DesktopSettings,
+  LiveRunEvent,
+  PathfinderReport,
+  RegressionDiff,
+  RunConfig,
+  RunHistoryEntry,
+} from '../../electron/types';
+import {
+  buildDemoStreamItems,
+  createDemoHistory,
+  createFallbackCorpus,
+  DEFAULT_DESKTOP_SETTINGS,
+} from './demo-data';
+import { computeReportDiff } from './helpers';
+
+const SETTINGS_KEY = 'pathfinder.desktop.settings.v1';
+const HISTORY_KEY = 'pathfinder.desktop.history.v1';
+
+export function isElectronRuntime(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.pathfinderDesktop);
+}
+
+export async function loadSettings(): Promise<DesktopSettings> {
+  if (window.pathfinderDesktop) return window.pathfinderDesktop.getSettings();
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return structuredClone(DEFAULT_DESKTOP_SETTINGS);
+    const parsed = JSON.parse(raw) as Partial<DesktopSettings>;
+    return {
+      pathfinderRepoPath: parsed.pathfinderRepoPath || DEFAULT_DESKTOP_SETTINGS.pathfinderRepoPath,
+      defaultConfig: {
+        ...DEFAULT_DESKTOP_SETTINGS.defaultConfig,
+        ...(parsed.defaultConfig ?? {}),
+      },
+    };
+  } catch {
+    return structuredClone(DEFAULT_DESKTOP_SETTINGS);
+  }
+}
+
+export async function saveSettings(settings: DesktopSettings): Promise<DesktopSettings> {
+  if (window.pathfinderDesktop) return window.pathfinderDesktop.saveSettings(settings);
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota issues
+  }
+  return settings;
+}
+
+export async function loadCorpus(): Promise<CorpusPayload> {
+  if (window.pathfinderDesktop) return window.pathfinderDesktop.loadCorpus();
+  try {
+    const res = await fetch('/api/corpus', { signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      return (await res.json()) as CorpusPayload;
+    }
+  } catch {
+    // Fall back to demo corpus
+  }
+  return createFallbackCorpus();
+}
+
+export async function pickConfigFile(
+  title: string,
+  filters: Array<{ name: string; extensions: string[] }>,
+): Promise<string | null> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.pickFile(title, filters);
+  }
+  return null;
+}
+
+export async function loadHistory(): Promise<RunHistoryEntry[]> {
+  if (window.pathfinderDesktop) {
+    const items = await window.pathfinderDesktop.getHistory();
+    return items.length > 0 ? items : createDemoHistory();
+  }
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) {
+      const seeded = createDemoHistory();
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(seeded));
+      return seeded;
+    }
+    const parsed = JSON.parse(raw) as RunHistoryEntry[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : createDemoHistory();
+  } catch {
+    return createDemoHistory();
+  }
+}
+
+function saveLocalHistory(entries: RunHistoryEntry[]): RunHistoryEntry[] {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(entries.slice(0, 25)));
+  } catch {
+    // Ignore quota issues
+  }
+  return entries;
+}
+
+export async function deleteHistoryEntry(id: string): Promise<RunHistoryEntry[]> {
+  if (window.pathfinderDesktop) return window.pathfinderDesktop.deleteHistory(id);
+  const next = (await loadHistory()).filter((e) => e.id !== id);
+  return saveLocalHistory(next);
+}
+
+export async function clearHistoryEntries(): Promise<RunHistoryEntry[]> {
+  if (window.pathfinderDesktop) return window.pathfinderDesktop.clearHistory();
+  try {
+    localStorage.removeItem(HISTORY_KEY);
+  } catch {
+    // Ignore
+  }
+  return [];
+}
+
+export async function diffReports(
+  current: PathfinderReport,
+  previous: PathfinderReport,
+): Promise<RegressionDiff> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.diffReports(current, previous);
+  }
+  try {
+    const res = await fetch('/api/diff', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ current, previous }),
+    });
+    if (res.ok) return (await res.json()) as RegressionDiff;
+  } catch {
+    // Pure fallback
+  }
+  return computeReportDiff(current, previous);
+}
+
+export async function executeRun(
+  config: RunConfig,
+  onEvent: (event: LiveRunEvent) => void,
+  signal?: AbortSignal,
+): Promise<RunHistoryEntry> {
+  if (config.mode === 'demo') {
+    const runId = `demo-${Date.now()}`;
+    const streamItems = buildDemoStreamItems();
+    onEvent({ type: 'phase', runId, phase: 'starting', completed: 0, total: streamItems.length, message: 'Initializing demo regression run...' });
+
+    for (let i = 0; i < streamItems.length; i++) {
+      if (signal?.aborted) throw new Error('Run cancelled');
+      await new Promise((r) => setTimeout(r, 75));
+      onEvent({
+        type: 'case',
+        runId,
+        completed: i + 1,
+        total: streamItems.length,
+        item: streamItems[i]!,
+      });
+    }
+
+    const seeded = createDemoHistory()[0]!;
+    const entry: RunHistoryEntry = {
+      ...seeded,
+      id: runId,
+      label: `Demo Run · ${new Date().toTimeString().slice(0, 8)}`,
+      source: 'demo',
+      savedAt: new Date().toISOString(),
+      report: { ...seeded.report, generatedAt: new Date().toISOString() },
+    };
+    const history = await loadHistory();
+    if (history[0]) {
+      entry.report.diff = await diffReports(entry.report, history[0].report);
+    }
+    if (!window.pathfinderDesktop) {
+      saveLocalHistory([entry, ...history]);
+    }
+    onEvent({ type: 'complete', runId, phase: 'completed', completed: streamItems.length, total: streamItems.length, entry });
+    return entry;
+  }
+
+  if (window.pathfinderDesktop) {
+    const off = window.pathfinderDesktop.onRunEvent(onEvent);
+    try {
+      return await window.pathfinderDesktop.startRun(config);
+    } finally {
+      off();
+    }
+  }
+
+  // Web preview bridge mode: execute real Pathfinder engine and stream NDJSON events
+  const runId = `pf-${Date.now()}`;
+  onEvent({
+    type: 'phase',
+    runId,
+    phase: 'starting',
+    completed: 0,
+    total: 330,
+    message: config.mode === 'mock-waf' ? 'Starting real Pathfinder Mock-WAF self-test...' : `Running Pathfinder against ${config.targetUrl}...`,
+  });
+
+  const res = await fetch('/api/run', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(config),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    let msg = `HTTP ${res.status}`;
+    try {
+      msg = (JSON.parse(errText) as { error?: string }).error || msg;
+    } catch {
+      if (errText) msg = errText;
+    }
+    throw new Error(msg);
+  }
+
+  const data = (await res.json()) as { label: string; source: RunConfig['mode']; report: PathfinderReport };
+  const results = data.report.results ?? [];
+  const step = Math.max(1, Math.floor(results.length / 25));
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i]!;
+    if (i % step === 0 || !r.passed || i === results.length - 1) {
+      onEvent({
+        type: 'case',
+        runId,
+        completed: i + 1,
+        total: results.length,
+        item: {
+          id: r.id,
+          name: r.name,
+          category: r.category,
+          variationLabel: r.variationLabel,
+          expectedVerdict: r.expectedVerdict,
+          actualOutcome: r.actualOutcome,
+          passed: r.passed,
+          failureKind: r.failureKind,
+          statusCode: r.statusCode,
+          latencyMs: r.latencyMs,
+        },
+      });
+    }
+  }
+
+  const history = await loadHistory();
+  if (history[0]) {
+    data.report.diff = await diffReports(data.report, history[0].report);
+  }
+  const entry: RunHistoryEntry = {
+    id: runId,
+    label: data.label,
+    source: data.source,
+    savedAt: new Date().toISOString(),
+    report: data.report,
+  };
+  saveLocalHistory([entry, ...history]);
+  onEvent({
+    type: 'complete',
+    runId,
+    phase: 'completed',
+    completed: data.report.summary.totalCases,
+    total: data.report.summary.totalCases,
+    entry,
+  });
+  return entry;
+}
+
+export async function cancelActiveRun(): Promise<boolean> {
+  if (window.pathfinderDesktop) return window.pathfinderDesktop.cancelRun();
+  return false;
+}

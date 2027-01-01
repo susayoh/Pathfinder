@@ -16,3 +16,16 @@ metadata.json
 server.ts
 artifacts/
 screenshots/
+
+# Desktop app build artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+desktop/logs/
+desktop/screenshots/
+desktop/artifacts/
+desktop/user-data/
+desktop/metadata.json
+desktop/server.ts
+
