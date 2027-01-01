@@ -146,7 +146,6 @@ export function scanPort(host: string, port: number, timeoutMs = 800): Promise<P
     const finish = (state: PortState, errorCode?: string) => {
       if (settled) return;
       settled = true;
-      socket.removeAllListeners();
       try {
         socket.destroy();
       } catch {

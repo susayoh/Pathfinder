@@ -402,7 +402,6 @@ function readSocketData(
       done = true;
       if (greetingTimer) clearTimeout(greetingTimer);
       if (overallTimer) clearTimeout(overallTimer);
-      socket.removeAllListeners();
       try {
         socket.destroy();
       } catch {

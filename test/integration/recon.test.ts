@@ -33,6 +33,7 @@ describe('recon integration against local dummy services', () => {
   beforeAll(async () => {
     // 1. Dummy FTP service allowing anonymous login (read-only check)
     const ftpServer = net.createServer((socket) => {
+      socket.on('error', () => {});
       socket.write('220 (vsFTPd 3.0.3)\r\n');
       socket.on('data', (chunk) => {
         const line = chunk.toString('utf8');
@@ -51,6 +52,7 @@ describe('recon integration against local dummy services', () => {
 
     // 2. Dummy unauthenticated Redis service
     const redisServer = net.createServer((socket) => {
+      socket.on('error', () => {});
       socket.on('data', (chunk) => {
         const line = chunk.toString('utf8');
         if (/^PING/i.test(line)) {
@@ -77,6 +79,7 @@ describe('recon integration against local dummy services', () => {
 
     // 4. Plain TCP echo service
     const echoServer = net.createServer((socket) => {
+      socket.on('error', () => {});
       socket.on('data', (chunk) => socket.write(chunk));
     });
     echoPort = await listenTcp(echoServer);
