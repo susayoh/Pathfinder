@@ -21,6 +21,7 @@
   - `clean` — Legitimate searches (including SQL-adjacent prose & apostrophes), form submissions, multilingual Unicode & emoji, code snippets (TypeScript, Python, CSS, Go, JSON, Rust, SQL docs), math expressions, JWT/base64 cursors, static assets
 - **Composable Input Variation Generator** — Transforms each targeted input surface using single/double URL encoding, alternating case, tab/SQL-comment whitespace alternatives, Unicode fullwidth (NFKC), zero-width character insertion, HTML hex entities, and custom `+`-composed pipelines (e.g. `case-toggle+url-encode`). Deduplicates identical wire requests and protects unrelated fields.
 - **Retry-with-Transforms (Opt-In)** — When enabled with `--retry-with-transforms`, any case returning an unexpected verdict (miss or false positive) is automatically retried with deduplicated transform chains of increasing length up to `--retry-budget` (default `20`), respecting rate limits, stopping immediately with backoff on HTTP `429`/ban signals, and highlighting chains that flipped the verdict in JSON/Markdown reports.
+- **Response Comparison & Analysis (Opt-In)** — When enabled with `--analyze`, collects clean per-route baselines and enriches JSON/Markdown reports with pure response diffs (status, headers, body length delta, token-level Jaccard similarity, marker changes), statistical timing anomaly verdicts (median, p95, stdDev, sigma threshold), data-driven error-signature matching (`data/error-signatures.yaml`: database errors, stack traces, template errors, framework debug pages), and raw/encoded input reflection context classification.
 - **Safety-Enforced Runner** — Defaults to `http://127.0.0.1:8080`, supports configurable concurrency, async RPS rate limiting, dry-run mode, raw HTTP/1.1 socket framing tests, and optional RFC 5737 `X-Forwarded-For` rotation for local `trustProxy: true` WAF runs.
   - Refuses non-localhost targets with exit code `2` unless **both** an unexpired ownership scope file (`ownershipConfirmed: true`, exact host/scheme/port, no wildcards) **and** a matching `--allow-host <host>` hard allowlist entry are provided.
   - Separates HTTP `429` rate-limit responses from WAF blocks so throttling never inflates block rates.
@@ -108,6 +109,26 @@ node dist/cli.js run \
 ```
 
 Each retried case records its deduplicated retry history, stops immediately on verdict flip or HTTP `429`/ban (with exponential backoff respecting `Retry-After`), and highlights verdict-flipping chains in the Markdown **Transform Retry Analysis** section and JSON `retrySummary`. Use `--no-retry-with-transforms` to explicitly keep retries disabled.
+
+### Response Comparison & Analysis
+
+Enrich JSON and Markdown reports with baseline response diffs, timing anomaly detection, error-signature matching, and reflection analysis (disabled by default so existing runs remain unchanged):
+
+```bash
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --analyze \
+  --baseline-samples 5 \
+  --timing-sigma 3 \
+  --error-signatures data/error-signatures.yaml \
+  --report-json reports/analyzed.json \
+  --report-md reports/analyzed.md
+```
+
+- **Response differ** (`diffResponses`) — pure comparison of status, headers, body length delta, word-token Jaccard similarity, and marker appearance/disappearance.
+- **Timing analysis** (`computeTimingStats`, `compareTimingSamples`) — median, p95, sample standard deviation, and a sigma-thresholded "significantly slower" verdict against baseline route samples.
+- **Error-signature matcher** (`matchErrorSignatures`, `loadErrorSignatures`) — scans responses using the extendable YAML/JSON catalog at `data/error-signatures.yaml` (`database`, `stack-trace`, `template`, `framework-debug`).
+- **Reflection analysis** (`analyzeReflection`) — checks raw, HTML-entity, hex-entity, URL-encoded, double-URL-encoded, JSON-escaped, and Unicode-escaped forms and classifies context (`script`, `html-tag`, `html-attribute`, `plain-text`, `json-string`).
 
 ### Non-Localhost Authorized Targets
 

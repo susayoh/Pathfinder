@@ -1,0 +1,153 @@
+schemaVersion: '1.0.0'
+name: Pathfinder Error Signatures
+description: >-
+  Data-driven patterns for detecting database errors, stack traces, template
+  engine errors, and framework debug pages in HTTP response bodies.
+signatures:
+  # Database errors
+  - id: db-mysql-syntax
+    category: database
+    label: MySQL / MariaDB SQL error
+    pattern: "(?:you have an error in your sql syntax|mysql_fetch_|mysqli_query\\(|SQL syntax.*?MySQL|Warning.*?mysql_|MariaDB server version)"
+    flags: i
+  - id: db-postgres-error
+    category: database
+    label: PostgreSQL error
+    pattern: "(?:ERROR:\\s+syntax error at or near|pg_query\\(|psycopg2\\.|PostgreSQL.*?ERROR|unterminated quoted string at or near|SQLSTATE\\[\\w+\\])"
+    flags: i
+  - id: db-sqlite-error
+    category: database
+    label: SQLite error
+    pattern: "(?:SQLITE_ERROR|sqlite3\\.OperationalError|near \".*?\": syntax error|SQLite/JDBCDriver|SQLiteException)"
+    flags: i
+  - id: db-mssql-error
+    category: database
+    label: Microsoft SQL Server error
+    pattern: "(?:Unclosed quotation mark after the character string|Incorrect syntax near|Microsoft OLE DB Provider for SQL Server|\\[SQL Server\\])"
+    flags: i
+  - id: db-oracle-error
+    category: database
+    label: Oracle database error
+    pattern: "\\bORA-\\d{4,5}:"
+    flags: ''
+  - id: db-mongodb-error
+    category: database
+    label: MongoDB error
+    pattern: "(?:MongoServerError|MongoError|CastError: Cast to|BSONTypeError)"
+    flags: i
+  - id: db-pdo-odbc
+    category: database
+    label: PDO / ODBC database error
+    pattern: "(?:PDOException|\\[ODBC\\]|JDBC Driver|hibernate\\.exception)"
+    flags: i
+
+  # Stack traces
+  - id: trace-node-js
+    category: stack-trace
+    label: Node.js / JavaScript stack trace
+    pattern: "(?:TypeError|ReferenceError|SyntaxError|RangeError|Error):[^\\n]{0,120}\\n\\s+at\\s+(?:async\\s+)?(?:[^\\n]+\\()?(?:file://|/|node:|[A-Za-z]:\\\\)[^\\n]+:\\d+:\\d+"
+    flags: ''
+  - id: trace-python
+    category: stack-trace
+    label: Python traceback
+    pattern: "Traceback \\(most recent call last\\):"
+    flags: ''
+  - id: trace-java
+    category: stack-trace
+    label: Java / JVM stack trace
+    pattern: "(?:Exception in thread \"|java\\.lang\\.[A-Za-z]+Exception|Caused by: [a-zA-Z0-9_.]+Exception)\\b[^\\n]*\\n\\s+at\\s+[a-zA-Z0-9_.$]+\\("
+    flags: ''
+  - id: trace-dotnet
+    category: stack-trace
+    label: .NET / C# stack trace
+    pattern: "System\\.[A-Za-z]+Exception:[^\\n]*\\n\\s+at\\s+[A-Za-z0-9_.]+\\("
+    flags: ''
+  - id: trace-go-panic
+    category: stack-trace
+    label: Go runtime panic
+    pattern: "(?:panic: [^\\n]+\\n+goroutine \\d+ \\[|runtime error: (?:index out of range|invalid memory address))"
+    flags: ''
+  - id: trace-php
+    category: stack-trace
+    label: PHP fatal error / stack trace
+    pattern: "(?:Fatal error:|Parse error:|Uncaught (?:Error|Exception):)[^\\n]+in\\s+\\S+\\s+on line\\s+\\d+"
+    flags: ''
+  - id: trace-ruby
+    category: stack-trace
+    label: Ruby backtrace
+    pattern: "\\.rb:\\d+:in [`'][^']+'"
+    flags: ''
+
+  # Template engine errors
+  - id: tpl-jinja
+    category: template
+    label: Jinja2 template error
+    pattern: "(?:jinja2\\.exceptions\\.[A-Za-z]+|TemplateSyntaxError:|UndefinedError:)"
+    flags: ''
+  - id: tpl-twig
+    category: template
+    label: Twig template error
+    pattern: "(?:Twig\\\\Error\\\\|Twig_Error_)"
+    flags: ''
+  - id: tpl-handlebars
+    category: template
+    label: Handlebars / Mustache error
+    pattern: "(?:Parse error on line \\d+:[\\s\\S]{0,120}Expecting|Handlebars: Access has been denied)"
+    flags: ''
+  - id: tpl-ejs
+    category: template
+    label: EJS template error
+    pattern: "(?:Could not find matching close tag for|>>\\s+\\d+\\|)"
+    flags: ''
+  - id: tpl-smarty
+    category: template
+    label: Smarty template error
+    pattern: "SmartyCompilerException|Syntax error in template"
+    flags: i
+  - id: tpl-freemarker
+    category: template
+    label: FreeMarker template error
+    pattern: "freemarker\\.(?:core|template)\\.[A-Za-z]+Exception"
+    flags: ''
+
+  # Framework debug pages
+  - id: fw-django-debug
+    category: framework-debug
+    label: Django debug error page
+    pattern: "(?:You're seeing this error because you have <code>DEBUG = True</code>|DJANGO_SETTINGS_MODULE|Request Method:\\s*</td>\\s*<td>)"
+    flags: i
+  - id: fw-rails-debug
+    category: framework-debug
+    label: Ruby on Rails debug page
+    pattern: "(?:ActionController::RoutingError|ActiveRecord::RecordNotFound|Rails\\.root:|WEBrick/)"
+    flags: ''
+  - id: fw-laravel-whoops
+    category: framework-debug
+    label: Laravel / Whoops / Ignition debug page
+    pattern: "(?:Whoops\\\\Exception|Facade\\\\Ignition|Spatie\\\\LaravelIgnition|APP_DEBUG)"
+    flags: ''
+  - id: fw-flask-werkzeug
+    category: framework-debug
+    label: Flask / Werkzeug interactive debugger
+    pattern: "(?:Werkzeug Debugger|werkzeug\\.exceptions|The debugger caught an exception in your WSGI application)"
+    flags: i
+  - id: fw-spring-whitelabel
+    category: framework-debug
+    label: Spring Boot Whitelabel error page
+    pattern: "(?:Whitelabel Error Page|This application has no explicit mapping for /error)"
+    flags: i
+  - id: fw-aspnet-ysod
+    category: framework-debug
+    label: ASP.NET debug error page
+    pattern: "(?:Server Error in '/' Application|ASP\\.NET_SessionId|Version Information:&nbsp;Microsoft \\.NET Framework)"
+    flags: i
+  - id: fw-express-debug
+    category: framework-debug
+    label: Express default error handler
+    pattern: "<pre>(?:Error|TypeError|SyntaxError|ReferenceError):[^<]*<br> &nbsp; &nbsp;at "
+    flags: ''
+  - id: fw-nextjs-dev
+    category: framework-debug
+    label: Next.js dev error payload
+    pattern: "(\"__NEXT_DATA__\"[\\s\\S]{0,200}\"err\":\\{\"name\":|__nextjs_original-stack-frame)"
+    flags: ''

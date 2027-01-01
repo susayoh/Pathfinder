@@ -70,6 +70,44 @@ function renderCaseDetails(title: string, items: ExecutedCaseResult[], headingLe
         lines.push('');
       }
     }
+    if (item.analysis) {
+      const a = item.analysis;
+      if (a.responseDiff) {
+        const rd = a.responseDiff;
+        const deltaStr = rd.bodyLengthDelta >= 0 ? `+${rd.bodyLengthDelta}` : `${rd.bodyLengthDelta}`;
+        lines.push(
+          `  - **Response Diff (vs \`${escapeCell(a.baselineRoute)}\`):** similarity=${rd.similarity.toFixed(4)}, ` +
+            `bodyLenDelta=${deltaStr}, statusChanged=${rd.statusChanged ? 'yes' : 'no'}, ` +
+            `headerChanges=${rd.headerChanges.length}`,
+        );
+        if (rd.markersAppeared.length > 0 || rd.markersDisappeared.length > 0) {
+          lines.push(
+            `    - Markers: appeared=[${rd.markersAppeared.map((m) => `\`${escapeCell(m)}\``).join(', ')}], ` +
+              `disappeared=[${rd.markersDisappeared.map((m) => `\`${escapeCell(m)}\``).join(', ')}]`,
+          );
+        }
+      }
+      if (a.timing?.sufficientSamples) {
+        lines.push(
+          `  - **Timing:** ${a.timing.significantlySlower ? '**SIGNIFICANTLY SLOWER**' : 'normal'} — ${escapeCell(a.timing.reason)}`,
+        );
+      }
+      if (a.errorMatches.length > 0) {
+        lines.push(`  - **Error Signatures (${a.errorMatches.length}):**`);
+        for (const m of a.errorMatches) {
+          lines.push(
+            `    - \`${escapeCell(m.category)}\` (${escapeCell(m.label)}): \`${escapeCell(m.excerpt)}\``,
+          );
+        }
+      }
+      if (a.reflection?.reflected) {
+        lines.push(
+          `  - **Input Reflection:** ${a.reflection.count} occurrence(s) — ` +
+            `encodings: [${a.reflection.encodings.map((e) => `\`${e}\``).join(', ')}], ` +
+            `contexts: [${a.reflection.contexts.map((c) => `\`${c}\``).join(', ')}]`,
+        );
+      }
+    }
   }
   return lines;
 }
@@ -172,6 +210,35 @@ export function renderMarkdownReport(report: PathfinderReport): string {
           `| \`${escapeCell(f.id)}\` | \`${f.category}\` | \`${f.initialOutcome}\` → \`${f.flippedOutcome}\` | **\`${escapeCell(f.flippedByChain)}\`** | ${f.flippedStatusCode ?? 'ERR'} | ${f.attemptsSent} |`,
         );
       }
+      lines.push('');
+    }
+  }
+
+  if (report.analysisSummary) {
+    const as = report.analysisSummary;
+    lines.push('## Response Analysis');
+    lines.push('');
+    lines.push('| Metric | Value |');
+    lines.push('| --- | ---: |');
+    lines.push(`| Cases Analyzed | ${as.casesAnalyzed} |`);
+    lines.push(`| Average Response Similarity | ${as.avgSimilarity === null ? 'N/A' : as.avgSimilarity.toFixed(4)} |`);
+    lines.push(`| Significantly Slower Responses | ${as.significantlySlowerCount} |`);
+    lines.push(`| Cases with Error Signatures | ${as.errorSignatureHits} (${as.totalErrorMatches} match(es)) |`);
+    lines.push(`| Cases with Reflected Input | ${as.reflectionsFound} |`);
+    lines.push('');
+    const errCats = Object.entries(as.errorCategories).sort(([a], [b]) => a.localeCompare(b));
+    if (errCats.length > 0) {
+      lines.push(
+        `- **Error Categories:** ${errCats.map(([cat, count]) => `\`${escapeCell(cat)}\` (${count})`).join(', ')}`,
+      );
+    }
+    const reflCtx = Object.entries(as.reflectionContexts).sort(([a], [b]) => a.localeCompare(b));
+    if (reflCtx.length > 0) {
+      lines.push(
+        `- **Reflection Contexts:** ${reflCtx.map(([ctx, count]) => `\`${escapeCell(ctx)}\` (${count})`).join(', ')}`,
+      );
+    }
+    if (errCats.length > 0 || reflCtx.length > 0) {
       lines.push('');
     }
   }

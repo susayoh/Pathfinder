@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadErrorSignatures } from './analysis/index.js';
 import { ALL_CATEGORIES, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
 import { crawlTargetSurfaces, generateCasesFromSurfaceMap, type CoverageSummary } from './coverage/index.js';
 import { buildReport, diffReports, evaluateCiGate, renderMarkdownReport, type PathfinderReport } from './report/index.js';
@@ -42,6 +43,9 @@ const VALUE_FLAGS = new Set([
   'retry-budget',
   'retry-max-chain',
   'retry-backoff-ms',
+  'error-signatures',
+  'baseline-samples',
+  'timing-sigma',
 ]);
 
 function defaultCorpusDir(): string {
@@ -161,6 +165,10 @@ Core Options (run):
   --retry-budget <n>              Max transform retry requests per failing case (default: 20)
   --retry-max-chain <n>           Max transform chain length for retries (default: 3)
   --retry-backoff-ms <n>          Base backoff delay in ms on 429/ban during retries (default: 500)
+  --analyze                       Enable response diff, timing, error-signature, and reflection analysis
+  --error-signatures <path>       Custom YAML/JSON error signature file (default: data/error-signatures.yaml)
+  --baseline-samples <n>          Clean baseline requests per unique route for --analyze (default: 5)
+  --timing-sigma <k>              Std-dev threshold for significantly-slower verdict (default: 3)
 
 Safety Options:
   --scope <path>                  Ownership scope JSON/YAML file (required for non-localhost targets)
@@ -224,6 +232,13 @@ function printSummaryTable(report: PathfinderReport): void {
         `  FLIP ${f.id}: ${f.initialOutcome} -> ${f.flippedOutcome} via ${f.flippedByChain} (HTTP ${f.flippedStatusCode ?? 'ERR'}, ${f.attemptsSent} attempt(s))\n`,
       );
     }
+  }
+  if (report.analysisSummary) {
+    const as = report.analysisSummary;
+    process.stdout.write(
+      `\nResponse Analysis: ${as.casesAnalyzed} analyzed | avgSim=${as.avgSimilarity === null ? 'N/A' : as.avgSimilarity.toFixed(4)} | ` +
+        `errorHits=${as.errorSignatureHits} | reflections=${as.reflectionsFound} | slower=${as.significantlySlowerCount}\n`,
+    );
   }
   if (report.coverage) {
     const cov = report.coverage;
@@ -418,6 +433,20 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     throw new Error(`Flag "--retry-backoff-ms" must be >= 0, got "${retryBackoffMs}".`);
   }
 
+  const analyzeResponses = parsed.booleans.has('analyze');
+  const errorSignaturesPath = getOne(parsed, 'error-signatures');
+  const baselineSamplesPerRoute = parseNumberFlag(parsed, 'baseline-samples', 5);
+  const timingSigmaThreshold = parseNumberFlag(parsed, 'timing-sigma', 3);
+  if (baselineSamplesPerRoute !== undefined && (!Number.isInteger(baselineSamplesPerRoute) || baselineSamplesPerRoute < 1)) {
+    throw new Error(`Flag "--baseline-samples" must be a positive integer, got "${baselineSamplesPerRoute}".`);
+  }
+  if (timingSigmaThreshold !== undefined && timingSigmaThreshold <= 0) {
+    throw new Error(`Flag "--timing-sigma" must be > 0, got "${timingSigmaThreshold}".`);
+  }
+  const errorSignatures = analyzeResponses && errorSignaturesPath
+    ? loadErrorSignatures(errorSignaturesPath)
+    : undefined;
+
   const execution = await runTestCases(expanded, {
     targetUrl,
     safety: { scope, hardAllowlist },
@@ -430,6 +459,10 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     retryBudget,
     retryMaxChainLength,
     retryBackoffMs,
+    analyzeResponses,
+    errorSignatures,
+    baselineSamplesPerRoute,
+    timingSigmaThreshold,
     verdictOptions: {
       treat429AsBlocked: parsed.booleans.has('allow-429-as-blocked'),
       allow404AsAllowed: !parsed.booleans.has('strict-404'),

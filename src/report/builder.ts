@@ -5,6 +5,7 @@ import type {
   CategoryMetrics,
   FlippedCaseSummary,
   PathfinderReport,
+  ReportAnalysisSummary,
   ReportRetrySummary,
   VariationMetrics,
 } from './types.js';
@@ -159,6 +160,55 @@ export function buildReport(
     };
   }
 
+  const analyzedResults = results.filter((r) => r.analysis !== undefined);
+  let analysisSummary: ReportAnalysisSummary | undefined;
+  if (analyzedResults.length > 0) {
+    let errorSignatureHits = 0;
+    let totalErrorMatches = 0;
+    const errorCategories: Record<string, number> = {};
+    let reflectionsFound = 0;
+    const reflectionContexts: Record<string, number> = {};
+    let significantlySlowerCount = 0;
+    let similaritySum = 0;
+    let similarityCount = 0;
+
+    for (const r of analyzedResults) {
+      const a = r.analysis!;
+      if (a.errorMatches.length > 0) {
+        errorSignatureHits += 1;
+        totalErrorMatches += a.errorMatches.length;
+        for (const m of a.errorMatches) {
+          errorCategories[m.category] = (errorCategories[m.category] ?? 0) + 1;
+        }
+      }
+      if (a.reflection?.reflected) {
+        reflectionsFound += 1;
+        for (const ctx of a.reflection.contexts) {
+          reflectionContexts[ctx] = (reflectionContexts[ctx] ?? 0) + 1;
+        }
+      }
+      if (a.timing?.significantlySlower) {
+        significantlySlowerCount += 1;
+      }
+      if (a.responseDiff) {
+        similaritySum += a.responseDiff.similarity;
+        similarityCount += 1;
+      }
+    }
+
+    analysisSummary = {
+      casesAnalyzed: analyzedResults.length,
+      errorSignatureHits,
+      totalErrorMatches,
+      errorCategories,
+      reflectionsFound,
+      reflectionContexts,
+      significantlySlowerCount,
+      avgSimilarity:
+        similarityCount > 0 ? Math.round((similaritySum / similarityCount) * 10000) / 10000 : null,
+    };
+  }
+
   return {
     schemaVersion: '1.0.0',
     tool: 'pathfinder',
@@ -189,6 +239,7 @@ export function buildReport(
     byCategory,
     byVariation,
     retrySummary,
+    analysisSummary,
     coverage: options.coverage,
     misses,
     falsePositives,

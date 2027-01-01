@@ -1,3 +1,17 @@
+import {
+  analyzeReflection,
+  compareTimingSamples,
+  diffResponses,
+  extractCaseInput,
+  loadErrorSignatures,
+  matchErrorSignatures,
+  type CompiledErrorSignature,
+  type ErrorSignatureMatch,
+  type HttpResponseSnapshot,
+  type ReflectionAnalysisResult,
+  type ResponseDiffResult,
+  type TimingComparisonResult,
+} from '../analysis/index.js';
 import type { RawHeader, TestCategory, Verdict } from '../corpus/schema.js';
 import {
   DEFAULT_RETRY_BUDGET,
@@ -11,6 +25,14 @@ import { sendRequest, type HttpSendResult } from './http-client.js';
 import { AsyncRateLimiter } from './rate-limiter.js';
 import { enforceTargetSafety, type TargetSafetyOptions, type VerifiedTarget } from './safety.js';
 import { evaluateVerdict, type ActualOutcome, type FailureKind, type VerdictOptions } from './verdict.js';
+
+export interface CaseAnalysis {
+  baselineRoute: string;
+  responseDiff?: ResponseDiffResult;
+  timing?: TimingComparisonResult;
+  errorMatches: ErrorSignatureMatch[];
+  reflection?: ReflectionAnalysisResult;
+}
 
 export interface TransformRetryAttempt {
   chainId: string;
@@ -78,6 +100,7 @@ export interface ExecutedCaseResult {
   responseHeaders?: Record<string, string>;
   bodyPreview?: string;
   retry?: RetrySummary;
+  analysis?: CaseAnalysis;
 }
 
 export interface RunnerOptions {
@@ -104,6 +127,22 @@ export interface RunnerOptions {
   retryMaxChainLength?: number;
   /** Base backoff delay in ms when HTTP 429 or WAF ban is detected during retries (default: 500). */
   retryBackoffMs?: number;
+  /**
+   * When true, collects a clean baseline per unique route and attaches response diff,
+   * timing analysis, error-signature matches, and reflection analysis to each result.
+   * Off by default.
+   */
+  analyzeResponses?: boolean;
+  /** Optional custom compiled error signatures (defaults to bundled data/error-signatures.yaml). */
+  errorSignatures?: readonly CompiledErrorSignature[];
+  /** Number of clean baseline requests per unique route when `analyzeResponses` is true (default: 5). */
+  baselineSamplesPerRoute?: number;
+  /** Standard-deviation multiplier threshold for timing anomaly verdicts (default: 3). */
+  timingSigmaThreshold?: number;
+  /** Minimum baseline sample count required for timing anomaly verdicts (default: 5). */
+  timingMinSamples?: number;
+  /** Optional markers passed to the response differ. */
+  diffMarkers?: readonly string[];
   verdictOptions?: VerdictOptions;
   onProgress?: (completed: number, total: number, latest: ExecutedCaseResult) => void;
 }
@@ -177,6 +216,11 @@ export async function runTestCases(
   const retryBudget = Math.max(0, Math.floor(options.retryBudget ?? DEFAULT_RETRY_BUDGET));
   const retryMaxChainLength = Math.max(1, Math.floor(options.retryMaxChainLength ?? DEFAULT_RETRY_MAX_CHAIN_LENGTH));
   const retryBackoffMs = Math.max(0, Math.floor(options.retryBackoffMs ?? 500));
+  const analyzeEnabled = options.analyzeResponses === true;
+  const baselineSamplesPerRoute = Math.max(1, Math.floor(options.baselineSamplesPerRoute ?? 5));
+  const errorSignatures = analyzeEnabled
+    ? (options.errorSignatures ?? loadErrorSignatures())
+    : undefined;
 
   if (dryRun) {
     const results: ExecutedCaseResult[] = cases.map((tc, idx) => {
@@ -237,6 +281,63 @@ export async function runTestCases(
   let completed = 0;
   let rateLimitHits = 0;
   let xffCursor = cases.length;
+
+  interface RouteBaseline {
+    routeKey: string;
+    snapshot: HttpResponseSnapshot;
+    latencies: number[];
+  }
+
+  function routeKeyForCase(tc: ExpandedTestCase): string {
+    return `${tc.request.method} ${tc.baseCase.request.path}`;
+  }
+
+  const routeBaselines = new Map<string, RouteBaseline>();
+  if (analyzeEnabled) {
+    // Collect clean baseline responses & timing samples once per unique (method, path) route.
+    const uniqueRoutes = new Map<string, ResolvedRequest>();
+    for (const tc of cases) {
+      const key = routeKeyForCase(tc);
+      if (uniqueRoutes.has(key)) continue;
+      const cleanReq: ResolvedRequest = {
+        method: tc.request.method,
+        path: tc.baseCase.request.path,
+        rawQuery: '',
+        rawPath: tc.baseCase.request.path,
+        headers: [],
+        transport: 'http',
+      };
+      uniqueRoutes.set(key, cleanReq);
+    }
+
+    for (const [routeKey, cleanReq] of uniqueRoutes.entries()) {
+      const latencies: number[] = [];
+      let snapshot: HttpResponseSnapshot | undefined;
+      for (let s = 0; s < baselineSamplesPerRoute; s++) {
+        await limiter.acquire();
+        const extraHeaders: RawHeader[] = options.useXff
+          ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
+          : [];
+        const baseResp = await sendRequest(target, cleanReq, {
+          timeoutMs,
+          extraHeaders: extraHeaders.length > 0 ? extraHeaders : undefined,
+        });
+        if (!snapshot && baseResp.statusCode !== undefined) {
+          snapshot = {
+            statusCode: baseResp.statusCode,
+            headers: baseResp.headers,
+            body: baseResp.bodyPreview,
+          };
+        }
+        if (baseResp.statusCode !== undefined && Number.isFinite(baseResp.latencyMs) && baseResp.latencyMs >= 0) {
+          latencies.push(baseResp.latencyMs);
+        }
+      }
+      if (snapshot) {
+        routeBaselines.set(routeKey, { routeKey, snapshot, latencies });
+      }
+    }
+  }
 
   async function runRetriesForCase(
     tc: ExpandedTestCase,
@@ -402,6 +503,40 @@ export async function runTestCases(
         retrySummary = await runRetriesForCase(tc, verdict.actualOutcome, extraHeaders);
       }
 
+      let analysis: CaseAnalysis | undefined;
+      if (analyzeEnabled) {
+        const routeKey = routeKeyForCase(tc);
+        const baseline = routeBaselines.get(routeKey);
+        const actualSnapshot: HttpResponseSnapshot = {
+          statusCode: response.statusCode,
+          headers: response.headers,
+          body: response.bodyPreview,
+        };
+        const responseDiff = baseline
+          ? diffResponses(baseline.snapshot, actualSnapshot, { markers: options.diffMarkers })
+          : undefined;
+        const timing = baseline
+          ? compareTimingSamples(baseline.latencies, [response.latencyMs], {
+              sigmaThreshold: options.timingSigmaThreshold,
+              minBaselineSamples: options.timingMinSamples ?? baselineSamplesPerRoute,
+            })
+          : undefined;
+        const errorMatches = matchErrorSignatures(response.bodyPreview, errorSignatures);
+        const inputStr = extractCaseInput(tc.baseCase, tc.request);
+        const reflection = inputStr
+          ? analyzeReflection(inputStr, response.bodyPreview, {
+              contentType: response.headers['content-type'],
+            })
+          : undefined;
+        analysis = {
+          baselineRoute: routeKey,
+          responseDiff,
+          timing,
+          errorMatches,
+          reflection,
+        };
+      }
+
       const item: ExecutedCaseResult = {
         id: tc.id,
         baseCaseId: tc.baseCase.id,
@@ -428,6 +563,7 @@ export async function runTestCases(
         responseHeaders: response.headers,
         bodyPreview: response.bodyPreview.slice(0, 256),
         retry: retrySummary,
+        analysis,
       };
 
       results[idx] = item;

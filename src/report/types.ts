@@ -98,6 +98,17 @@ export interface ReportRetrySummary {
   flippedCases: FlippedCaseSummary[];
 }
 
+export interface ReportAnalysisSummary {
+  casesAnalyzed: number;
+  errorSignatureHits: number;
+  totalErrorMatches: number;
+  errorCategories: Record<string, number>;
+  reflectionsFound: number;
+  reflectionContexts: Record<string, number>;
+  significantlySlowerCount: number;
+  avgSimilarity: number | null;
+}
+
 export interface PathfinderReport {
   schemaVersion: string;
   tool: string;
@@ -110,6 +121,7 @@ export interface PathfinderReport {
   byCategory: CategoryMetrics[];
   byVariation: VariationMetrics[];
   retrySummary?: ReportRetrySummary;
+  analysisSummary?: ReportAnalysisSummary;
   coverage?: CoverageSummary;
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];

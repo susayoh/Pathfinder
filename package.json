@@ -17,6 +17,7 @@
   "files": [
     "dist",
     "corpus",
+    "data",
     "scope.example.yaml",
     "README.md",
     "LICENSE"
