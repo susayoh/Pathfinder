@@ -784,6 +784,30 @@ export type PathfinderEvent =
       currentRoute?: string;
     }
   | {
+      type: 'lab:audit';
+      ts: string;
+      id: string;
+      sessionId: string;
+      host: string;
+      status: 'running' | 'completed' | 'partial' | 'aborted';
+      user?: string;
+      hostname?: string;
+      os?: string;
+      interfaceCount: number;
+      listeningPortCount: number;
+      scheduledTaskCount: number;
+      completedChecks: number;
+      totalChecks: number;
+      durationMs: number;
+      items: Array<{
+        id: string;
+        label: string;
+        command: string;
+        status: 'ok' | 'empty' | 'timeout' | 'aborted';
+        summary: string;
+      }>;
+    }
+  | {
       type: 'run:complete';
       ts: string;
       durationMs: number;
@@ -834,6 +858,116 @@ export interface LabSessionLogEntry {
   bytes?: number;
 }
 
+export type HostAuditCheckId =
+  | 'user'
+  | 'hostname'
+  | 'os'
+  | 'interfaces'
+  | 'ports'
+  | 'scheduled_tasks';
+
+export interface HostAuditInterfaceEntry {
+  name: string;
+  state: string;
+  addresses: string[];
+}
+
+export interface HostAuditPortEntry {
+  proto: string;
+  localAddress: string;
+  port: number | null;
+  state: string;
+}
+
+export interface HostAuditItemResult {
+  id: HostAuditCheckId;
+  label: string;
+  command: string;
+  status: 'ok' | 'empty' | 'timeout' | 'aborted';
+  rawOutput: string;
+  summary: string;
+  durationMs: number;
+  collectedAt: string;
+  parsed?: {
+    user?: string;
+    hostname?: string;
+    osName?: string;
+    osVersion?: string;
+    osPrettyName?: string;
+    interfaces?: HostAuditInterfaceEntry[];
+    ports?: HostAuditPortEntry[];
+    tasks?: string[];
+  };
+}
+
+export interface HostAuditSummary {
+  user?: string;
+  hostname?: string;
+  os?: string;
+  interfaceCount: number;
+  listeningPortCount: number;
+  scheduledTaskCount: number;
+  completedChecks: number;
+  totalChecks: number;
+}
+
+export interface HostAuditRecord {
+  id: string;
+  sessionId: string;
+  scopedHost: string;
+  status: 'running' | 'completed' | 'partial' | 'aborted';
+  startedAt: string;
+  completedAt?: string;
+  durationMs: number;
+  items: HostAuditItemResult[];
+  summary: HostAuditSummary;
+}
+
+export type ObjectiveCheckStatus =
+  | 'found'
+  | 'not-found'
+  | 'unreadable'
+  | 'timeout'
+  | 'aborted';
+
+export interface ObjectiveCheckItem {
+  fileName: string;
+  status: ObjectiveCheckStatus;
+  foundPath?: string;
+  byteSize?: number;
+  checkedLocations: string[];
+  summary: string;
+  durationMs: number;
+  checkedAt: string;
+  contentRedacted: true;
+}
+
+export interface ObjectiveCheckSummary {
+  total: number;
+  found: number;
+  notFound: number;
+  unreadable: number;
+  timeout: number;
+  aborted: number;
+}
+
+export interface ObjectiveCheckRecord {
+  id: string;
+  sessionId: string;
+  scopedHost: string;
+  status: 'running' | 'completed' | 'partial' | 'aborted';
+  startedAt: string;
+  completedAt?: string;
+  durationMs: number;
+  items: ObjectiveCheckItem[];
+  summary: ObjectiveCheckSummary;
+}
+
+export interface ObjectiveCheckResponse {
+  session: LabSessionRecord;
+  contents: Record<string, string>;
+}
+
 export interface LabSessionRecord {
   id: string;
   mode: LabSessionMode;
@@ -855,6 +989,8 @@ export interface LabSessionRecord {
   bytesReceived: number;
   commandsSent: number;
   rejectedConnections: number;
+  hostAudit?: HostAuditRecord;
+  objectiveChecks?: ObjectiveCheckRecord;
   entries: LabSessionLogEntry[];
 }
 
@@ -897,6 +1033,8 @@ export interface PathfinderDesktopApi {
   getLabSession(id: string): Promise<LabSessionRecord | null>;
   startLabSession(req: LabSessionStartRequest): Promise<LabSessionRecord>;
   sendLabCommand(id: string, command: string): Promise<LabSessionRecord>;
+  runLabHostAudit(id: string): Promise<LabSessionRecord>;
+  runLabObjectiveCheck(id: string, files: string[]): Promise<ObjectiveCheckResponse>;
   killLabSession(id: string): Promise<LabSessionRecord>;
   onLabSessionEvent(callback: (event: LabSessionEvent) => void): () => void;
   onRunEvent(callback: (event: LiveRunEvent) => void): () => void;

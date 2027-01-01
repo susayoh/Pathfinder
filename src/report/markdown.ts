@@ -1,3 +1,5 @@
+import { formatHostAuditMarkdown } from '../lab/host-audit.js';
+import { formatObjectiveCheckMarkdown } from '../lab/objective-tracker.js';
 import type { LabSessionRecord } from '../lab/types.js';
 import { renderReconReportSection } from '../recon/engine.js';
 import type { ExecutedCaseResult } from '../runner/runner.js';
@@ -500,6 +502,12 @@ export function renderMarkdownReport(report: PathfinderReport): string {
     }
     lines.push('');
     for (const s of report.labSessions as LabSessionRecord[]) {
+      if (s.hostAudit) {
+        lines.push(...formatHostAuditMarkdown(s.hostAudit));
+      }
+      if (s.objectiveChecks) {
+        lines.push(...formatObjectiveCheckMarkdown(s.objectiveChecks));
+      }
       lines.push(`### Transcript: \`${escapeCell(s.id)}\``);
       lines.push('');
       lines.push('```text');

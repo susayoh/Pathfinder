@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { HostAuditRecord } from './host-audit.js';
+import type { ObjectiveCheckRecord } from './objective-tracker.js';
 
 export type LabSessionMode = 'connect' | 'listener';
 export type LabSessionStatus = 'idle' | 'connecting' | 'listening' | 'connected' | 'ended';
@@ -40,6 +42,8 @@ export interface LabSessionRecord {
   bytesReceived: number;
   commandsSent: number;
   rejectedConnections: number;
+  hostAudit?: HostAuditRecord;
+  objectiveChecks?: ObjectiveCheckRecord;
   entries: LabSessionLogEntry[];
 }
 

@@ -2,6 +2,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import {
   AlertOctagon,
   Ban,
+  ClipboardCheck,
   Compass,
   Cpu,
   FlaskConical,
@@ -21,6 +22,7 @@ const KIND_META: Record<GraphNodeKind, { label: string; icon: typeof Globe; acce
   host: { label: 'Host', icon: Server, accent: 'text-neutral-100' },
   port: { label: 'Port', icon: Radio, accent: 'text-neutral-300' },
   service: { label: 'Service', icon: Cpu, accent: 'text-neutral-200' },
+  audit: { label: 'Host Audit', icon: ClipboardCheck, accent: 'text-sky-300' },
   route: { label: 'Route', icon: Compass, accent: 'text-neutral-300' },
   case: { label: 'Test Case', icon: FlaskConical, accent: 'text-neutral-300' },
   cluster: { label: 'Cluster', icon: Layers, accent: 'text-neutral-200' },

@@ -183,6 +183,41 @@ export function GraphDetailPanel({
           </div>
         )}
 
+        {node.auditItems && node.auditItems.length > 0 && (
+          <div className="space-y-2 border-t border-[#242424] pt-3.5">
+            <div className="text-[11px] font-semibold text-neutral-300">
+              Host-Audit Checklist ({node.auditItems.length})
+            </div>
+            <div className="space-y-2">
+              {node.auditItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-md border border-[#242424] bg-[#0a0a0a] p-2.5 font-mono text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-neutral-200">{item.label}</span>
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                        item.status === 'ok'
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                          : item.status === 'empty'
+                            ? 'border-[#2e2e2e] bg-[#161616] text-neutral-400'
+                            : item.status === 'timeout'
+                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                              : 'border-red-500/40 bg-red-500/10 text-red-300'
+                      }`}
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+                  <div className="mt-1 break-all text-[10px] text-neutral-500">{item.command}</div>
+                  <div className="mt-1 text-neutral-300">{item.summary}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {formattedReq && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">

@@ -17,6 +17,7 @@ export type PathfinderEventType =
   | 'recon:service'
   | 'recon:exposure'
   | 'recon:complete'
+  | 'lab:audit'
   | 'worker:status'
   | 'run:complete';
 
@@ -239,6 +240,31 @@ export interface WorkerStatusEvent {
   currentRoute?: string;
 }
 
+export interface LabAuditEvent {
+  type: 'lab:audit';
+  ts: string;
+  id: string;
+  sessionId: string;
+  host: string;
+  status: 'running' | 'completed' | 'partial' | 'aborted';
+  user?: string;
+  hostname?: string;
+  os?: string;
+  interfaceCount: number;
+  listeningPortCount: number;
+  scheduledTaskCount: number;
+  completedChecks: number;
+  totalChecks: number;
+  durationMs: number;
+  items: Array<{
+    id: string;
+    label: string;
+    command: string;
+    status: 'ok' | 'empty' | 'timeout' | 'aborted';
+    summary: string;
+  }>;
+}
+
 export type PathfinderEvent =
   | RunStartEvent
   | RouteDiscoveredEvent
@@ -254,6 +280,7 @@ export type PathfinderEvent =
   | ReconServiceEvent
   | ReconExposureEvent
   | ReconCompleteEvent
+  | LabAuditEvent
   | WorkerStatusEvent
   | RunCompleteEvent;
 

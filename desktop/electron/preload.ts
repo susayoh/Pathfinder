@@ -28,6 +28,8 @@ const api: PathfinderDesktopApi = {
   getLabSession: (id: string) => ipcRenderer.invoke('lab:get', id),
   startLabSession: (req: LabSessionStartRequest) => ipcRenderer.invoke('lab:start', req),
   sendLabCommand: (id: string, command: string) => ipcRenderer.invoke('lab:send', id, command),
+  runLabHostAudit: (id: string) => ipcRenderer.invoke('lab:audit', id),
+  runLabObjectiveCheck: (id: string, files: string[]) => ipcRenderer.invoke('lab:objectives', id, files),
   killLabSession: (id: string) => ipcRenderer.invoke('lab:kill', id),
   onLabSessionEvent: (callback: (event: LabSessionEvent) => void) => {
     const listener = (_event: IpcRendererEvent, payload: LabSessionEvent) => callback(payload);

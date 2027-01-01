@@ -7,6 +7,7 @@ import type {
   LabSessionRecord,
   LabSessionStartRequest,
   LiveRunEvent,
+  ObjectiveCheckResponse,
   PathfinderReport,
   RegressionDiff,
   RunConfig,
@@ -451,6 +452,44 @@ export async function sendLabCommand(id: string, command: string): Promise<LabSe
     throw new Error(data.error || `Failed to send command (HTTP ${res.status}).`);
   }
   return data.session;
+}
+
+export async function runLabHostAudit(id: string): Promise<LabSessionRecord> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.runLabHostAudit(id);
+  }
+  const res = await fetch(`/api/lab/sessions/${encodeURIComponent(id)}/audit`, {
+    method: 'POST',
+  });
+  const data = (await res.json().catch(() => ({}))) as { session?: LabSessionRecord; error?: string };
+  if (!res.ok || !data.session) {
+    throw new Error(data.error || `Failed to run host-audit checklist (HTTP ${res.status}).`);
+  }
+  return data.session;
+}
+
+export async function runLabObjectiveCheck(
+  id: string,
+  files: string[],
+): Promise<ObjectiveCheckResponse> {
+  if (window.pathfinderDesktop) {
+    return window.pathfinderDesktop.runLabObjectiveCheck(id, files);
+  }
+  const res = await fetch(`/api/lab/sessions/${encodeURIComponent(id)}/objectives`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ files }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<ObjectiveCheckResponse> & {
+    error?: string;
+  };
+  if (!res.ok || !data.session) {
+    throw new Error(data.error || `Failed to check objective files (HTTP ${res.status}).`);
+  }
+  return {
+    session: data.session,
+    contents: data.contents ?? {},
+  };
 }
 
 export async function killLabSession(id: string): Promise<LabSessionRecord> {

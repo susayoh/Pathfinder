@@ -11,6 +11,7 @@ export type GraphNodeKind =
   | 'host'
   | 'port'
   | 'service'
+  | 'audit'
   | 'route'
   | 'case'
   | 'cluster'
@@ -65,6 +66,13 @@ export interface GraphNodeData extends Record<string, unknown> {
   clusterInFlight?: number;
   expanded?: boolean;
   parentRouteId?: string;
+  auditItems?: Array<{
+    id: string;
+    label: string;
+    command: string;
+    status: string;
+    summary: string;
+  }>;
 }
 
 export interface GraphNodeSpec {
@@ -164,6 +172,10 @@ export function followUpNodeId(id: string): string {
 
 export function brainNodeId(id: string): string {
   return `brain:${id}`;
+}
+
+export function auditNodeId(id: string): string {
+  return `audit:${id}`;
 }
 
 export function createEmptyGraphState(target = 'http://127.0.0.1:8080'): ExplorationGraphState {
@@ -706,6 +718,68 @@ export function applyPathfinderEvent(
         },
       });
     }
+  } else if (event.type === 'lab:audit') {
+    const hId = hostNodeId(event.host);
+    if (!state.nodes.has(hId)) {
+      state.nodes.set(hId, {
+        id: hId,
+        kind: 'host',
+        parentId: rootNodeId(),
+        edgeKind: 'discovered-from',
+        data: {
+          id: hId,
+          kind: 'host',
+          label: event.host,
+          subtitle: 'lab host',
+          status: 'active',
+        },
+      });
+    }
+    const aId = auditNodeId(event.id);
+    const status: GraphNodeStatus =
+      event.status === 'running'
+        ? 'in-flight'
+        : event.status === 'completed'
+          ? 'active'
+          : event.status === 'partial'
+            ? 'false-positive'
+            : 'dead-end';
+    const userHost = [event.user, event.hostname].filter(Boolean).join('@') || event.host;
+    state.nodes.set(aId, {
+      id: aId,
+      kind: 'audit',
+      parentId: hId,
+      edgeKind: 'discovered-from',
+      edgeLabel: 'host-audit',
+      data: {
+        id: aId,
+        kind: 'audit',
+        label: `Host-Audit (${event.completedChecks}/${event.totalChecks})`,
+        subtitle: `${userHost} · ${event.listeningPortCount} ports · ${event.interfaceCount} ifaces`,
+        status,
+        latencyMs: event.durationMs,
+        rationale: [
+          `Status: ${event.status}`,
+          event.os ? `OS: ${event.os}` : undefined,
+          `Interfaces: ${event.interfaceCount}`,
+          `Listening ports: ${event.listeningPortCount}`,
+          `Scheduled tasks: ${event.scheduledTaskCount}`,
+          `Session: ${event.sessionId}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        auditItems: event.items,
+      },
+    });
+    const edgeId = `e:audit:${hId}->${aId}`;
+    state.edges.set(edgeId, {
+      id: edgeId,
+      source: hId,
+      target: aId,
+      kind: 'discovered-from',
+      label: 'host-audit',
+      animated: event.status === 'running',
+    });
   } else if (event.type === 'run:complete') {
     const root = state.nodes.get(rootNodeId());
     if (root) {
@@ -745,6 +819,7 @@ function matchesSearch(data: GraphNodeData, query: string): boolean {
     data.variationChain,
     data.severity,
     data.request?.rawPath,
+    ...(data.auditItems?.flatMap((i) => [i.label, i.command, i.summary]) ?? []),
   ]
     .filter(Boolean)
     .join(' ')
@@ -768,6 +843,7 @@ export function computeGraphLayout(
   const hostNodes = allNodes.filter((n) => n.kind === 'host');
   const portNodes = allNodes.filter((n) => n.kind === 'port');
   const serviceNodes = allNodes.filter((n) => n.kind === 'service');
+  const auditNodes = allNodes.filter((n) => n.kind === 'audit');
   const routeNodes = allNodes
     .filter((n) => n.kind === 'route')
     .sort((a, b) => a.data.label.localeCompare(b.data.label));
@@ -826,6 +902,18 @@ export function computeGraphLayout(
       source: src,
       target: sn.id,
       kind: 'discovered-from',
+    });
+  }
+  for (const an of auditNodes) {
+    visibleNodes.set(an.id, { ...an.data });
+    const src = an.parentId && visibleNodes.has(an.parentId) ? an.parentId : rootNodeId();
+    visibleEdges.push({
+      id: `ve:audit:${src}->${an.id}`,
+      source: src,
+      target: an.id,
+      kind: 'discovered-from',
+      label: 'host-audit',
+      animated: an.data.status === 'in-flight',
     });
   }
 
@@ -1026,7 +1114,7 @@ export function computeGraphLayout(
 
   for (const data of visibleNodes.values()) {
     if (data.kind === 'root' || data.kind === 'host') tierBuckets[0]!.push(data);
-    else if (data.kind === 'route' || data.kind === 'port') tierBuckets[1]!.push(data);
+    else if (data.kind === 'route' || data.kind === 'port' || data.kind === 'audit') tierBuckets[1]!.push(data);
     else if (data.kind === 'case' || data.kind === 'cluster' || data.kind === 'service') tierBuckets[2]!.push(data);
     else if (data.kind === 'finding') tierBuckets[3]!.push(data);
     else tierBuckets[4]!.push(data);
@@ -1306,6 +1394,36 @@ export function reportToEvents(report: PathfinderReport): PathfinderEvent[] {
         request: fu.request,
       });
     }
+  }
+
+  // 3. Lab session host-audit records
+  for (const session of report.labSessions ?? []) {
+    if (!session.hostAudit) continue;
+    const audit = session.hostAudit;
+    events.push({
+      type: 'lab:audit',
+      ts: ts(),
+      id: audit.id,
+      sessionId: audit.sessionId,
+      host: audit.scopedHost,
+      status: audit.status,
+      user: audit.summary.user,
+      hostname: audit.summary.hostname,
+      os: audit.summary.os,
+      interfaceCount: audit.summary.interfaceCount,
+      listeningPortCount: audit.summary.listeningPortCount,
+      scheduledTaskCount: audit.summary.scheduledTaskCount,
+      completedChecks: audit.summary.completedChecks,
+      totalChecks: audit.summary.totalChecks,
+      durationMs: audit.durationMs,
+      items: audit.items.map((item) => ({
+        id: item.id,
+        label: item.label,
+        command: item.command,
+        status: item.status,
+        summary: item.summary,
+      })),
+    });
   }
 
   events.push({

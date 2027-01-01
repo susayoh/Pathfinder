@@ -126,3 +126,78 @@ test('filter and search dim non-matching nodes accurately', () => {
   assert.ok(filtered.nodes.some((n) => n.data.highlighted));
   assert.ok(filtered.nodes.some((n) => n.data.dimmed));
 });
+
+test('reportToEvents emits lab:audit node attached to scoped host node', () => {
+  const base = createDemoHistory()[0]!.report;
+  const report = {
+    ...base,
+    labSessions: [
+      {
+        id: 'lab-audit-1',
+        mode: 'connect' as const,
+        status: 'ended' as const,
+        scopedHost: '127.0.0.1',
+        target: 'http://127.0.0.1:9000',
+        port: 9000,
+        timeoutSeconds: 60,
+        startedAt: '2027-01-01T12:00:00.000Z',
+        endedAt: '2027-01-01T12:00:05.000Z',
+        durationMs: 5000,
+        bytesSent: 120,
+        bytesReceived: 240,
+        commandsSent: 6,
+        rejectedConnections: 0,
+        entries: [],
+        hostAudit: {
+          id: 'audit-1',
+          sessionId: 'lab-audit-1',
+          scopedHost: '127.0.0.1',
+          status: 'completed' as const,
+          startedAt: '2027-01-01T12:00:01.000Z',
+          completedAt: '2027-01-01T12:00:03.000Z',
+          durationMs: 2000,
+          items: [
+            {
+              id: 'user' as const,
+              label: 'Current User',
+              command: 'whoami',
+              status: 'ok' as const,
+              rawOutput: 'labuser',
+              summary: 'labuser',
+              durationMs: 12,
+              collectedAt: '2027-01-01T12:00:01.100Z',
+            },
+          ],
+          summary: {
+            user: 'labuser',
+            hostname: 'box-1',
+            os: 'Ubuntu 22.04',
+            interfaceCount: 2,
+            listeningPortCount: 3,
+            scheduledTaskCount: 1,
+            completedChecks: 6,
+            totalChecks: 6,
+          },
+        },
+      },
+    ],
+  };
+
+  const events = reportToEvents(report);
+  assert.ok(events.some((e) => e.type === 'lab:audit'));
+
+  const state = buildGraphFromEvents(events, report.target);
+  const layout = computeGraphLayout(state, {
+    category: 'all',
+    status: 'all',
+    search: 'labuser',
+    clusteringEnabled: false,
+    expandedRouteIds: new Set(),
+  });
+
+  const auditNode = layout.nodes.find((n) => n.kind === 'audit');
+  assert.ok(auditNode);
+  assert.equal(auditNode.data.label, 'Host-Audit (6/6)');
+  assert.equal(auditNode.data.highlighted, true);
+  assert.ok(layout.edges.some((e) => e.source === 'host:127.0.0.1' && e.target === 'audit:audit-1'));
+});

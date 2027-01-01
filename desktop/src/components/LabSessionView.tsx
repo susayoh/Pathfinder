@@ -2,9 +2,13 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
+  ClipboardCheck,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FilePlus2,
+  Flag,
   Lock,
   OctagonX,
   Plug,
@@ -21,6 +25,8 @@ import type {
 import {
   killLabSession,
   listLabSessions,
+  runLabHostAudit,
+  runLabObjectiveCheck,
   sendLabCommand,
   startLabSession,
   subscribeLabSession,
@@ -101,7 +107,14 @@ export function LabSessionView({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [sending, setSending] = useState(false);
+  const [auditing, setAuditing] = useState(false);
+  const [checkingObjectives, setCheckingObjectives] = useState(false);
   const [killing, setKilling] = useState(false);
+  const [objectiveInput, setObjectiveInput] = useState('flag.txt, user.txt');
+  /** Ephemeral in-memory map: sessionId -> fileName -> raw content (never persisted or sent to reports/Brain). */
+  const [objectiveContents, setObjectiveContents] = useState<Record<string, Record<string, string>>>({});
+  const [revealedObjectives, setRevealedObjectives] = useState<Record<string, boolean>>({});
+  const [copiedObjective, setCopiedObjective] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [attachedIds, setAttachedIds] = useState<Record<string, boolean>>({});
@@ -239,6 +252,60 @@ export function LabSessionView({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setKilling(false);
+    }
+  }
+
+  async function handleRunHostAudit() {
+    if (!activeSession || activeSession.status !== 'connected' || auditing) return;
+    setError(null);
+    setAuditing(true);
+    try {
+      const updated = await runLabHostAudit(activeSession.id);
+      setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuditing(false);
+    }
+  }
+
+  async function handleCheckObjectives(e: FormEvent) {
+    e.preventDefault();
+    if (!activeSession || activeSession.status !== 'connected' || checkingObjectives) return;
+    const files = objectiveInput
+      .split(/[\s,]+/)
+      .map((f) => f.trim())
+      .filter(Boolean);
+    if (files.length === 0) {
+      setError('Enter at least one objective file name (e.g. flag.txt).');
+      return;
+    }
+    setError(null);
+    setCheckingObjectives(true);
+    try {
+      const result = await runLabObjectiveCheck(activeSession.id, files);
+      setSessions((prev) => prev.map((s) => (s.id === result.session.id ? result.session : s)));
+      setObjectiveContents((prev) => ({
+        ...prev,
+        [result.session.id]: {
+          ...(prev[result.session.id] ?? {}),
+          ...result.contents,
+        },
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingObjectives(false);
+    }
+  }
+
+  async function handleCopyObjectiveContent(fileName: string, content: string) {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedObjective(fileName);
+      setTimeout(() => setCopiedObjective((cur) => (cur === fileName ? null : cur)), 1500);
+    } catch {
+      // Ignore clipboard failures
     }
   }
 
@@ -478,6 +545,20 @@ export function LabSessionView({
               </span>
               <button
                 type="button"
+                onClick={() => void handleRunHostAudit()}
+                disabled={activeSession.status !== 'connected' || auditing}
+                className="inline-flex items-center gap-1.5 rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition-colors hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+                title="Run fixed read-only host-audit checklist (whoami, hostname, OS, interfaces, listening ports, scheduled tasks)"
+              >
+                <ClipboardCheck className="h-3 w-3" aria-hidden="true" />
+                {auditing
+                  ? 'Auditing...'
+                  : activeSession.hostAudit
+                    ? 'Re-run Host-Audit'
+                    : 'Run Host-Audit'}
+              </button>
+              <button
+                type="button"
                 onClick={handleAttach}
                 disabled={!selectedReport || alreadyInReport}
                 className="inline-flex items-center gap-1.5 rounded border border-[#2e2e2e] bg-[#161616] px-2.5 py-1 text-[11px] font-medium text-neutral-200 transition-colors hover:bg-[#1f1f1f] disabled:cursor-not-allowed disabled:opacity-45"
@@ -505,6 +586,67 @@ export function LabSessionView({
             </div>
           )}
         </div>
+
+        {activeSession?.hostAudit && (
+          <div
+            data-testid="lab-host-audit-summary"
+            className="border-b border-[#242424] bg-[#0e0e0e] px-5 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                <ClipboardCheck className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                <span className="font-semibold text-neutral-100">Host-Audit Checklist</span>
+                <span
+                  className={`rounded border px-1.5 py-0.5 text-[10px] capitalize ${
+                    activeSession.hostAudit.status === 'completed'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : activeSession.hostAudit.status === 'running'
+                        ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                        : activeSession.hostAudit.status === 'partial'
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                          : 'border-[#2e2e2e] bg-[#161616] text-neutral-400'
+                  }`}
+                >
+                  {activeSession.hostAudit.status}
+                </span>
+                <span className="tabular-nums text-neutral-400">
+                  {activeSession.hostAudit.summary.completedChecks}/{activeSession.hostAudit.summary.totalChecks} checks
+                </span>
+              </div>
+              <span className="font-mono text-[11px] tabular-nums text-neutral-500">
+                {formatDurationMs(activeSession.hostAudit.durationMs)}
+              </span>
+            </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[11px] sm:grid-cols-3 lg:grid-cols-6">
+              <div>
+                <div className="text-[10px] text-neutral-500">User</div>
+                <div className="truncate text-neutral-200">{activeSession.hostAudit.summary.user ?? '—'}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-neutral-500">Hostname</div>
+                <div className="truncate text-neutral-200">{activeSession.hostAudit.summary.hostname ?? '—'}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-neutral-500">OS</div>
+                <div className="truncate text-neutral-200" title={activeSession.hostAudit.summary.os}>
+                  {activeSession.hostAudit.summary.os ?? '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-neutral-500">Interfaces</div>
+                <div className="tabular-nums text-neutral-200">{activeSession.hostAudit.summary.interfaceCount}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-neutral-500">Listening Ports</div>
+                <div className="tabular-nums text-neutral-200">{activeSession.hostAudit.summary.listeningPortCount}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-neutral-500">Scheduled Tasks</div>
+                <div className="tabular-nums text-neutral-200">{activeSession.hostAudit.summary.scheduledTaskCount}</div>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div
           ref={outputRef}
@@ -593,6 +735,134 @@ export function LabSessionView({
             Send
           </button>
         </form>
+      </section>
+
+      {/* Objective Tracker */}
+      <section
+        aria-label="Objective Tracker"
+        className="space-y-4 rounded-lg border border-[#242424] bg-[#121212] p-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Flag className="h-4 w-4 text-neutral-300" aria-hidden="true" />
+              <h2 className="text-[14px] font-semibold text-neutral-100">Objective Tracker</h2>
+              {activeSession?.objectiveChecks && (
+                <span className="rounded border border-[#2e2e2e] bg-[#161616] px-2 py-0.5 font-mono text-[10px] tabular-nums text-neutral-300">
+                  {activeSession.objectiveChecks.summary.found}/{activeSession.objectiveChecks.summary.total} found
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-[12px] text-neutral-400">
+              Checks common lab locations (<span className="font-mono text-neutral-300">., $HOME, /tmp, /opt, /var/www/html, /srv</span>) for objective file names. File contents are shown only here and are redacted from transcripts, reports, and Brain prompts.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleCheckObjectives(e)} className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            aria-label="Objective file names"
+            value={objectiveInput}
+            onChange={(e) => setObjectiveInput(e.target.value)}
+            placeholder="flag.txt, user.txt"
+            disabled={!activeSession || activeSession.status !== 'connected' || checkingObjectives}
+            className="min-w-[220px] flex-1 rounded-md border border-[#2c2c2c] bg-[#0a0a0a] px-3 py-2 font-mono text-[13px] text-neutral-100 placeholder:text-neutral-600 focus:border-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          <button
+            type="submit"
+            disabled={!activeSession || activeSession.status !== 'connected' || checkingObjectives || !objectiveInput.trim()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#3a3a3a] bg-[#1a1a1a] px-3.5 py-2 text-[12px] font-semibold text-neutral-100 transition-colors hover:bg-[#242424] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+            {checkingObjectives ? 'Checking...' : 'Check Objectives'}
+          </button>
+        </form>
+
+        {activeSession?.objectiveChecks && activeSession.objectiveChecks.items.length > 0 && (
+          <div data-testid="lab-objective-results" className="divide-y divide-[#1d1d1d] rounded-md border border-[#242424] bg-[#0a0a0a]">
+            {activeSession.objectiveChecks.items.map((item) => {
+              const key = `${activeSession.id}:${item.fileName}`;
+              const rawContent = objectiveContents[activeSession.id]?.[item.fileName];
+              const isRevealed = Boolean(revealedObjectives[key]);
+              return (
+                <div key={item.fileName} className="space-y-2 px-4 py-3 font-mono text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-neutral-100">{item.fileName}</span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                          item.status === 'found'
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                            : item.status === 'not-found'
+                              ? 'border-[#2e2e2e] bg-[#161616] text-neutral-400'
+                              : item.status === 'unreadable'
+                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                                : 'border-red-500/40 bg-red-500/10 text-red-300'
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                      {item.foundPath && <span className="text-neutral-400">{item.foundPath}</span>}
+                      {item.byteSize !== undefined && (
+                        <span className="tabular-nums text-neutral-500">{item.byteSize}B</span>
+                      )}
+                    </div>
+                    <span className="tabular-nums text-[10px] text-neutral-500">
+                      {formatDurationMs(item.durationMs)}
+                    </span>
+                  </div>
+                  <div className="text-neutral-400">{item.summary}</div>
+                  {item.status === 'found' && rawContent !== undefined && (
+                    <div className="flex flex-wrap items-start gap-2 rounded border border-[#242424] bg-[#060606] p-2.5">
+                      <div className="min-w-0 flex-1 whitespace-pre-wrap break-all text-emerald-300">
+                        {isRevealed ? rawContent : '••••••••••••••••••••'}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRevealedObjectives((prev) => ({ ...prev, [key]: !prev[key] }))
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-[#2e2e2e] bg-[#121212] px-2 py-1 text-[10px] text-neutral-300 hover:bg-[#1e1e1e]"
+                        >
+                          {isRevealed ? (
+                            <>
+                              <EyeOff className="h-3 w-3" aria-hidden="true" />
+                              Hide
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="h-3 w-3" aria-hidden="true" />
+                              Reveal
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyObjectiveContent(item.fileName, rawContent)}
+                          className="inline-flex items-center gap-1 rounded border border-[#2e2e2e] bg-[#121212] px-2 py-1 text-[10px] text-neutral-300 hover:bg-[#1e1e1e]"
+                        >
+                          {copiedObjective === item.fileName ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Recorded Sessions */}

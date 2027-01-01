@@ -592,6 +592,14 @@ function registerIpc(): void {
     const manager = await getLabManager();
     return manager.sendCommand(id, command);
   });
+  ipcMain.handle('lab:audit', async (_e, id: string) => {
+    const manager = await getLabManager();
+    return manager.runHostAudit(id);
+  });
+  ipcMain.handle('lab:objectives', async (_e, id: string, files: string[]) => {
+    const manager = await getLabManager();
+    return manager.runObjectiveCheck(id, files);
+  });
   ipcMain.handle('lab:kill', async (_e, id: string) => {
     const manager = await getLabManager();
     return manager.killSession(id, 'kill-switch');

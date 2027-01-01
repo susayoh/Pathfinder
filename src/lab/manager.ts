@@ -4,6 +4,23 @@ import net from 'node:net';
 import { isLoopbackHost, SafetyRefusalError } from '../runner/safety.js';
 import { extractExactHost, resolveTargetMode } from '../runner/target-modes.js';
 import {
+  buildHostAuditRecord,
+  extractMarkerOutput,
+  HOST_AUDIT_CHECKLIST,
+  HOST_AUDIT_DEFAULT_CHECK_TIMEOUT_MS,
+  parseHostAuditItem,
+  wrapAuditCommand,
+  type HostAuditItemResult,
+} from './host-audit.js';
+import {
+  buildObjectiveCheckRecord,
+  normalizeObjectiveFileList,
+  OBJECTIVE_DEFAULT_CHECK_TIMEOUT_MS,
+  parseObjectiveCheckOutput,
+  wrapObjectiveCheckCommand,
+  type ObjectiveCheckItem,
+} from './objective-tracker.js';
+import {
   clampTimeoutSeconds,
   hostsMatch,
   LAB_MAX_LOG_ENTRIES,
@@ -35,6 +52,13 @@ interface ActiveSessionHandle {
   ended: boolean;
   seq: number;
   acceptedPeer: boolean;
+  auditRunning: boolean;
+  objectiveCapture: {
+    startMarker: string;
+    endMarker: string;
+    buffer: string;
+    onUpdate: (complete: boolean, output: string) => void;
+  } | null;
 }
 
 function cloneRecord(record: LabSessionRecord, startedAtMs: number): LabSessionRecord {
@@ -46,6 +70,24 @@ function cloneRecord(record: LabSessionRecord, startedAtMs: number): LabSessionR
     ...record,
     durationMs,
     entries: [...record.entries],
+    ...(record.hostAudit
+      ? {
+          hostAudit: {
+            ...record.hostAudit,
+            items: [...record.hostAudit.items],
+            summary: { ...record.hostAudit.summary },
+          },
+        }
+      : {}),
+    ...(record.objectiveChecks
+      ? {
+          objectiveChecks: {
+            ...record.objectiveChecks,
+            items: [...record.objectiveChecks.items],
+            summary: { ...record.objectiveChecks.summary },
+          },
+        }
+      : {}),
   };
 }
 
@@ -138,6 +180,8 @@ export class LabSessionManager extends EventEmitter {
       ended: false,
       seq: 0,
       acceptedPeer: false,
+      auditRunning: false,
+      objectiveCapture: null,
     };
 
     this.handles.set(id, handle);
@@ -185,6 +229,401 @@ export class LabSessionManager extends EventEmitter {
     handle.record.commandsSent += 1;
     this.appendEntry(handle, 'tx', prepared.payload.replace(/\r?\n$/, ''), prepared.bytes);
     return cloneRecord(handle.record, handle.startedAtMs);
+  }
+
+  /**
+   * Executes the fixed read-only host-audit checklist over an already-connected
+   * lab-mode session. Every command and response is logged in `session.entries`.
+   */
+  async runHostAudit(
+    id: string,
+    options: { perCheckTimeoutMs?: number } = {},
+  ): Promise<LabSessionRecord> {
+    const handle = this.handles.get(id);
+    if (!handle) {
+      throw new Error(`Lab session "${id}" not found.`);
+    }
+    if (handle.ended || !handle.socket || handle.record.status !== 'connected') {
+      throw new Error(`Lab session "${id}" must be connected to run the host-audit checklist.`);
+    }
+    if (handle.auditRunning) {
+      throw new Error(`A host-audit checklist is already running on session "${id}".`);
+    }
+
+    const perCheckTimeoutMs = Math.max(
+      200,
+      Math.min(30_000, Math.floor(options.perCheckTimeoutMs ?? HOST_AUDIT_DEFAULT_CHECK_TIMEOUT_MS)),
+    );
+    const auditId = `audit-${crypto.randomUUID().slice(0, 8)}`;
+    const startedAtMs = Date.now();
+    const startedAt = new Date(startedAtMs).toISOString();
+    const items: HostAuditItemResult[] = [];
+    let aborted = false;
+    let timedOutCount = 0;
+
+    handle.auditRunning = true;
+    handle.record.hostAudit = buildHostAuditRecord({
+      id: auditId,
+      sessionId: id,
+      scopedHost: handle.record.scopedHost,
+      startedAt,
+      durationMs: 0,
+      status: 'running',
+      items,
+    });
+    this.appendEntry(
+      handle,
+      'system',
+      `Starting fixed read-only host-audit checklist (${HOST_AUDIT_CHECKLIST.length} checks)...`,
+    );
+
+    try {
+      for (const check of HOST_AUDIT_CHECKLIST) {
+        if (handle.ended || !handle.socket || handle.record.status !== 'connected') {
+          aborted = true;
+          items.push(
+            parseHostAuditItem(check, '', {
+              status: 'aborted',
+              durationMs: 0,
+            }),
+          );
+          continue;
+        }
+
+        const checkStartMs = Date.now();
+        const nonce = crypto.randomBytes(4).toString('hex');
+        const { wrapped, startMarker, endMarker } = wrapAuditCommand(check.id, check.command, nonce);
+        const result = await this.captureCommandOutput(
+          handle,
+          wrapped,
+          startMarker,
+          endMarker,
+          perCheckTimeoutMs,
+        );
+        const durationMs = Date.now() - checkStartMs;
+
+        if (result.aborted) {
+          aborted = true;
+          items.push(
+            parseHostAuditItem(check, result.output, {
+              status: 'aborted',
+              durationMs,
+            }),
+          );
+        } else if (result.timedOut) {
+          timedOutCount += 1;
+          items.push(
+            parseHostAuditItem(check, result.output, {
+              status: 'timeout',
+              durationMs,
+            }),
+          );
+        } else {
+          items.push(
+            parseHostAuditItem(check, result.output, {
+              durationMs,
+            }),
+          );
+        }
+
+        handle.record.hostAudit = buildHostAuditRecord({
+          id: auditId,
+          sessionId: id,
+          scopedHost: handle.record.scopedHost,
+          startedAt,
+          durationMs: Date.now() - startedAtMs,
+          status: 'running',
+          items: [...items],
+        });
+        this.emit('session', {
+          type: 'state',
+          sessionId: handle.record.id,
+          session: cloneRecord(handle.record, handle.startedAtMs),
+        } satisfies LabSessionEventPayload);
+      }
+
+      const finalStatus = aborted
+        ? 'aborted'
+        : timedOutCount > 0
+          ? 'partial'
+          : 'completed';
+      const endedAt = new Date().toISOString();
+      handle.record.hostAudit = buildHostAuditRecord({
+        id: auditId,
+        sessionId: id,
+        scopedHost: handle.record.scopedHost,
+        startedAt,
+        completedAt: endedAt,
+        durationMs: Date.now() - startedAtMs,
+        status: finalStatus,
+        items: [...items],
+      });
+      this.appendEntry(
+        handle,
+        'system',
+        `Host-audit checklist ${finalStatus}: ${handle.record.hostAudit.summary.completedChecks}/${handle.record.hostAudit.summary.totalChecks} check(s) completed.`,
+      );
+      return cloneRecord(handle.record, handle.startedAtMs);
+    } finally {
+      handle.auditRunning = false;
+    }
+  }
+
+  /**
+   * Checks user-specified objective filenames (strictly validated basenames)
+   * across common lab directories through the active lab session.
+   * Report metadata is saved to `session.objectiveChecks` while raw file
+   * contents are returned exclusively in `contents` and redacted from the
+   * logged transcript.
+   */
+  async runObjectiveCheck(
+    id: string,
+    rawFiles: readonly string[],
+    options: { perCheckTimeoutMs?: number } = {},
+  ): Promise<{ session: LabSessionRecord; contents: Record<string, string> }> {
+    const handle = this.handles.get(id);
+    if (!handle) {
+      throw new Error(`Lab session "${id}" not found.`);
+    }
+    if (handle.ended || !handle.socket || handle.record.status !== 'connected') {
+      throw new Error('Cannot check objectives unless the lab session is connected.');
+    }
+    if (handle.auditRunning) {
+      throw new Error('Another checklist operation is already running on this session.');
+    }
+
+    const validated = normalizeObjectiveFileList(rawFiles);
+    if (!validated.valid) {
+      throw new SafetyRefusalError(validated.error);
+    }
+
+    const perCheckTimeoutMs = Math.max(
+      200,
+      Math.min(30_000, Math.floor(options.perCheckTimeoutMs ?? OBJECTIVE_DEFAULT_CHECK_TIMEOUT_MS)),
+    );
+    const runId = `obj-${crypto.randomUUID().slice(0, 8)}`;
+    const startedAtMs = Date.now();
+    const startedAt = new Date(startedAtMs).toISOString();
+    const items: ObjectiveCheckItem[] = [];
+    const contents: Record<string, string> = {};
+    let aborted = false;
+    let timedOutCount = 0;
+
+    handle.auditRunning = true;
+    handle.record.objectiveChecks = buildObjectiveCheckRecord({
+      id: runId,
+      sessionId: id,
+      scopedHost: handle.record.scopedHost,
+      startedAt,
+      durationMs: 0,
+      status: 'running',
+      items,
+    });
+    this.appendEntry(
+      handle,
+      'system',
+      `Checking ${validated.files.length} objective file(s) in common lab locations (contents shown only to user; redacted from logs/reports)...`,
+    );
+
+    try {
+      for (const fileName of validated.files) {
+        if (handle.ended || !handle.socket || handle.record.status !== 'connected') {
+          aborted = true;
+          items.push(parseObjectiveCheckOutput(fileName, '', { status: 'aborted', durationMs: 0 }).item);
+          continue;
+        }
+
+        const checkStartMs = Date.now();
+        const nonce = crypto.randomBytes(4).toString('hex');
+        const { wrapped, startMarker, endMarker } = wrapObjectiveCheckCommand(fileName, nonce);
+        const result = await this.captureObjectiveOutput(
+          handle,
+          wrapped,
+          startMarker,
+          endMarker,
+          perCheckTimeoutMs,
+        );
+        const durationMs = Date.now() - checkStartMs;
+
+        if (result.aborted) {
+          aborted = true;
+          items.push(parseObjectiveCheckOutput(fileName, '', { status: 'aborted', durationMs }).item);
+        } else if (result.timedOut) {
+          timedOutCount += 1;
+          items.push(parseObjectiveCheckOutput(fileName, '', { status: 'timeout', durationMs }).item);
+        } else {
+          const parsed = parseObjectiveCheckOutput(fileName, result.output, { durationMs });
+          items.push(parsed.item);
+          if (parsed.content !== undefined) {
+            contents[fileName] = parsed.content;
+          }
+          // Log only redacted outcome summary — never the objective file content.
+          this.appendEntry(handle, 'rx', `[objective:${fileName}] ${parsed.item.status}${parsed.item.foundPath ? ` (${parsed.item.foundPath}, ${parsed.item.byteSize ?? 0}B redacted)` : ''}`);
+        }
+
+        handle.record.objectiveChecks = buildObjectiveCheckRecord({
+          id: runId,
+          sessionId: id,
+          scopedHost: handle.record.scopedHost,
+          startedAt,
+          durationMs: Date.now() - startedAtMs,
+          status: 'running',
+          items: [...items],
+        });
+        this.emit('session', {
+          type: 'state',
+          sessionId: handle.record.id,
+          session: cloneRecord(handle.record, handle.startedAtMs),
+        } satisfies LabSessionEventPayload);
+      }
+
+      const finalStatus = aborted
+        ? 'aborted'
+        : timedOutCount > 0
+          ? 'partial'
+          : 'completed';
+      handle.record.objectiveChecks = buildObjectiveCheckRecord({
+        id: runId,
+        sessionId: id,
+        scopedHost: handle.record.scopedHost,
+        startedAt,
+        completedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAtMs,
+        status: finalStatus,
+        items: [...items],
+      });
+      this.appendEntry(
+        handle,
+        'system',
+        `Objective check ${finalStatus}: ${handle.record.objectiveChecks.summary.found}/${handle.record.objectiveChecks.summary.total} found (contents redacted from report).`,
+      );
+      return {
+        session: cloneRecord(handle.record, handle.startedAtMs),
+        contents,
+      };
+    } finally {
+      handle.objectiveCapture = null;
+      handle.auditRunning = false;
+    }
+  }
+
+  private captureObjectiveOutput(
+    handle: ActiveSessionHandle,
+    wrappedCommand: string,
+    startMarker: string,
+    endMarker: string,
+    timeoutMs: number,
+  ): Promise<{ output: string; timedOut: boolean; aborted: boolean }> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        handle.objectiveCapture = null;
+        this.off('session', onSessionEvent);
+      };
+
+      const finish = (outcome: { output: string; timedOut: boolean; aborted: boolean }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(outcome);
+      };
+
+      const onSessionEvent = (payload: LabSessionEventPayload) => {
+        if (payload.sessionId !== handle.record.id) return;
+        if (payload.type === 'state' && payload.session.status === 'ended') {
+          finish({ output: '', timedOut: false, aborted: true });
+        }
+      };
+
+      handle.objectiveCapture = {
+        startMarker,
+        endMarker,
+        buffer: '',
+        onUpdate: (complete, output) => {
+          if (complete) {
+            finish({ output, timedOut: false, aborted: false });
+          }
+        },
+      };
+
+      this.on('session', onSessionEvent);
+
+      timer = setTimeout(() => {
+        finish({ output: '', timedOut: true, aborted: false });
+      }, timeoutMs);
+      timer.unref?.();
+
+      try {
+        this.sendCommand(handle.record.id, wrappedCommand);
+      } catch {
+        finish({ output: '', timedOut: false, aborted: true });
+      }
+    });
+  }
+
+  private captureCommandOutput(
+    handle: ActiveSessionHandle,
+    wrappedCommand: string,
+    startMarker: string,
+    endMarker: string,
+    timeoutMs: number,
+  ): Promise<{ output: string; timedOut: boolean; aborted: boolean }> {
+    return new Promise((resolve) => {
+      let buffer = '';
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        this.off('session', onSessionEvent);
+      };
+
+      const finish = (outcome: { output: string; timedOut: boolean; aborted: boolean }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(outcome);
+      };
+
+      const onSessionEvent = (payload: LabSessionEventPayload) => {
+        if (payload.sessionId !== handle.record.id) return;
+        if (payload.type === 'entry' && payload.entry?.direction === 'rx') {
+          buffer += `${payload.entry.text}\n`;
+          const extracted = extractMarkerOutput(buffer, startMarker, endMarker);
+          if (extracted.complete) {
+            finish({ output: extracted.output, timedOut: false, aborted: false });
+          }
+          return;
+        }
+        if (payload.type === 'state' && payload.session.status === 'ended') {
+          const extracted = extractMarkerOutput(buffer, startMarker, endMarker);
+          finish({ output: extracted.output, timedOut: false, aborted: true });
+        }
+      };
+
+      this.on('session', onSessionEvent);
+
+      timer = setTimeout(() => {
+        const extracted = extractMarkerOutput(buffer, startMarker, endMarker);
+        finish({ output: extracted.output, timedOut: true, aborted: false });
+      }, timeoutMs);
+      timer.unref?.();
+
+      try {
+        this.sendCommand(handle.record.id, wrappedCommand);
+      } catch {
+        finish({ output: '', timedOut: false, aborted: true });
+      }
+    });
   }
 
   killSession(id: string, reason: LabSessionTerminationReason = 'kill-switch'): LabSessionRecord {
@@ -340,6 +779,13 @@ export class LabSessionManager extends EventEmitter {
       const bytes = chunk.byteLength;
       handle.record.bytesReceived += bytes;
       const text = chunk.toString('utf8');
+      if (handle.objectiveCapture) {
+        const cap = handle.objectiveCapture;
+        cap.buffer += text;
+        const extracted = extractMarkerOutput(cap.buffer, cap.startMarker, cap.endMarker);
+        cap.onUpdate(extracted.complete, extracted.output);
+        return;
+      }
       this.appendEntry(handle, 'rx', text.replace(/\r?\n$/, ''), bytes);
     });
 
