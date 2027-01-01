@@ -21,10 +21,23 @@ import {
   type ExpandedTestCase,
   type ResolvedRequest,
 } from '../variations/index.js';
+import {
+  redactRequestHeaders,
+  redactResponseHeaders,
+  type SessionManager,
+  type SessionManagerStats,
+} from '../session/manager.js';
 import { sendRequest, type HttpSendResult } from './http-client.js';
 import { AsyncRateLimiter } from './rate-limiter.js';
 import { enforceTargetSafety, type TargetSafetyOptions, type VerifiedTarget } from './safety.js';
 import { evaluateVerdict, type ActualOutcome, type FailureKind, type VerdictOptions } from './verdict.js';
+
+export interface CaseSessionInfo {
+  authenticated: boolean;
+  expiredDetected?: boolean;
+  reloginAttempted?: boolean;
+  reloginSucceeded?: boolean;
+}
 
 export interface CaseAnalysis {
   baselineRoute: string;
@@ -101,6 +114,7 @@ export interface ExecutedCaseResult {
   bodyPreview?: string;
   retry?: RetrySummary;
   analysis?: CaseAnalysis;
+  session?: CaseSessionInfo;
 }
 
 export interface RunnerOptions {
@@ -143,6 +157,11 @@ export interface RunnerOptions {
   timingMinSamples?: number;
   /** Optional markers passed to the response differ. */
   diffMarkers?: readonly string[];
+  /**
+   * Optional authenticated session manager providing Cookie/Authorization headers,
+   * cookie capture, expiry detection, single-flight re-login, and secret redaction.
+   */
+  sessionManager?: SessionManager;
   verdictOptions?: VerdictOptions;
   onProgress?: (completed: number, total: number, latest: ExecutedCaseResult) => void;
 }
@@ -154,6 +173,7 @@ export interface RunExecutionOutput {
   finishedAt: string;
   durationMs: number;
   results: ExecutedCaseResult[];
+  session?: SessionManagerStats;
 }
 
 const BAN_BODY_RE = /rate[- ]?limit|too many requests|temporarily banned|ip banned|blocked due to repeated/i;
@@ -318,10 +338,15 @@ export async function runTestCases(
         const extraHeaders: RawHeader[] = options.useXff
           ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
           : [];
+        const baselineUrl = new URL(cleanReq.rawPath, target.url);
+        if (options.sessionManager) {
+          extraHeaders.push(...options.sessionManager.getRequestHeaders(baselineUrl));
+        }
         const baseResp = await sendRequest(target, cleanReq, {
           timeoutMs,
           extraHeaders: extraHeaders.length > 0 ? extraHeaders : undefined,
         });
+        options.sessionManager?.captureResponse(baseResp, baselineUrl);
         if (!snapshot && baseResp.statusCode !== undefined) {
           snapshot = {
             statusCode: baseResp.statusCode,
@@ -366,17 +391,25 @@ export async function runTestCases(
 
       const retryExtraHeaders: RawHeader[] = options.useXff
         ? [{ name: 'X-Forwarded-For', value: docIpForIndex(xffCursor++) }]
-        : extraHeadersBase;
+        : [...extraHeadersBase];
+      const retryUrl = new URL(candidate.request.rawPath, target.url);
+      if (options.sessionManager) {
+        retryExtraHeaders.push(...options.sessionManager.getRequestHeaders(retryUrl));
+      }
 
       const response = await sendRequest(target, candidate.request, {
         timeoutMs,
         extraHeaders: retryExtraHeaders.length > 0 ? retryExtraHeaders : undefined,
       });
+      options.sessionManager?.captureResponse(response, retryUrl);
 
       const finalHeaders =
         options.useXff && !candidate.request.headers.some((h) => h.name.toLowerCase() === 'x-forwarded-for')
-          ? [...candidate.request.headers, ...retryExtraHeaders]
+          ? [...candidate.request.headers, ...retryExtraHeaders.filter((h) => h.name.toLowerCase() === 'x-forwarded-for')]
           : [...candidate.request.headers];
+      const storedRetryHeaders = options.sessionManager
+        ? redactRequestHeaders(finalHeaders)
+        : finalHeaders;
 
       const isBan = isRateLimitOrBanResponse(response);
       const retryVerdict = evaluateVerdict(
@@ -411,7 +444,7 @@ export async function runTestCases(
         request: {
           method: candidate.request.method,
           rawPath: candidate.request.rawPath,
-          headers: finalHeaders,
+          headers: storedRetryHeaders,
           body: candidate.request.body,
           transport: candidate.request.transport,
         },
@@ -467,10 +500,44 @@ export async function runTestCases(
         extraHeaders.push({ name: 'X-Forwarded-For', value: docIpForIndex(idx) });
       }
 
-      const response = await sendRequest(target, tc.request, {
+      const session = options.sessionManager;
+      const reqUrl = new URL(tc.request.rawPath, target.url);
+      const sendExtraHeaders: RawHeader[] = [
+        ...extraHeaders,
+        ...(session ? session.getRequestHeaders(reqUrl) : []),
+      ];
+      const observedGen = session?.getGeneration() ?? 0;
+
+      let response = await sendRequest(target, tc.request, {
         timeoutMs,
-        extraHeaders: extraHeaders.length > 0 ? extraHeaders : undefined,
+        extraHeaders: sendExtraHeaders.length > 0 ? sendExtraHeaders : undefined,
       });
+      session?.captureResponse(response, reqUrl);
+
+      let caseSession: CaseSessionInfo | undefined;
+      if (session) {
+        caseSession = { authenticated: true };
+        if (session.isSessionExpired(response)) {
+          caseSession.expiredDetected = true;
+          if (session.mode === 'login') {
+            caseSession.reloginAttempted = true;
+            const refreshed = await session.reloginIfExpired(observedGen);
+            caseSession.reloginSucceeded = refreshed;
+            if (refreshed) {
+              await limiter.acquire();
+              const retryHeaders: RawHeader[] = [
+                ...extraHeaders,
+                ...session.getRequestHeaders(reqUrl),
+              ];
+              response = await sendRequest(target, tc.request, {
+                timeoutMs,
+                extraHeaders: retryHeaders.length > 0 ? retryHeaders : undefined,
+              });
+              session.captureResponse(response, reqUrl);
+            }
+          }
+        }
+      }
 
       const verdict = evaluateVerdict(
         tc.baseCase,
@@ -487,10 +554,15 @@ export async function runTestCases(
         limiter.backoff(computeBackoffMs(response, retryBackoffMs, rateLimitHits));
       }
 
-      const finalHeaders =
+      const rawFinalHeaders =
         options.useXff && !tc.request.headers.some((h) => h.name.toLowerCase() === 'x-forwarded-for')
           ? [...tc.request.headers, ...extraHeaders]
           : [...tc.request.headers];
+      const finalHeaders = session ? redactRequestHeaders(rawFinalHeaders) : rawFinalHeaders;
+      const storedResponseHeaders = session
+        ? redactResponseHeaders(response.headers)
+        : response.headers;
+      const storedReason = session ? session.redactSecrets(verdict.reason) : verdict.reason;
 
       const shouldRetry =
         retryEnabled &&
@@ -548,7 +620,7 @@ export async function runTestCases(
         actualOutcome: verdict.actualOutcome,
         passed: verdict.passed,
         failureKind: verdict.failureKind,
-        reason: verdict.reason,
+        reason: storedReason,
         statusCode: response.statusCode,
         latencyMs: response.latencyMs,
         notes: tc.baseCase.notes,
@@ -560,10 +632,13 @@ export async function runTestCases(
           body: tc.request.body,
           transport: tc.request.transport,
         },
-        responseHeaders: response.headers,
-        bodyPreview: response.bodyPreview.slice(0, 256),
+        responseHeaders: storedResponseHeaders,
+        bodyPreview: session
+          ? session.redactSecrets(response.bodyPreview.slice(0, 256))
+          : response.bodyPreview.slice(0, 256),
         retry: retrySummary,
         analysis,
+        session: caseSession,
       };
 
       results[idx] = item;
@@ -583,5 +658,6 @@ export async function runTestCases(
     finishedAt: new Date(finishedAtMs).toISOString(),
     durationMs: finishedAtMs - startedAtMs,
     results,
+    session: options.sessionManager?.getStats(),
   };
 }

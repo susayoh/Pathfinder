@@ -22,6 +22,7 @@
 - **Composable Input Variation Generator** — Transforms each targeted input surface using single/double URL encoding, alternating case, tab/SQL-comment whitespace alternatives, Unicode fullwidth (NFKC), zero-width character insertion, HTML hex entities, and custom `+`-composed pipelines (e.g. `case-toggle+url-encode`). Deduplicates identical wire requests and protects unrelated fields.
 - **Retry-with-Transforms (Opt-In)** — When enabled with `--retry-with-transforms`, any case returning an unexpected verdict (miss or false positive) is automatically retried with deduplicated transform chains of increasing length up to `--retry-budget` (default `20`), respecting rate limits, stopping immediately with backoff on HTTP `429`/ban signals, and highlighting chains that flipped the verdict in JSON/Markdown reports.
 - **Response Comparison & Analysis (Opt-In)** — When enabled with `--analyze`, collects clean per-route baselines and enriches JSON/Markdown reports with pure response diffs (status, headers, body length delta, token-level Jaccard similarity, marker changes), statistical timing anomaly verdicts (median, p95, stdDev, sigma threshold), data-driven error-signature matching (`data/error-signatures.yaml`: database errors, stack traces, template errors, framework debug pages), and raw/encoded input reflection context classification.
+- **Authenticated Session Support (Opt-In)** — When enabled with `--session-config`, supports configurable form/JSON login flows (reading credentials exclusively from environment variables) or static cookie/`Authorization` env-var headers, an RFC 6265-style cookie jar shared by the runner and coverage crawler, single-flight re-login on session expiry, clear pre-flight failure on bad credentials, and automatic header/secret redaction in reports.
 - **Safety-Enforced Runner** — Defaults to `http://127.0.0.1:8080`, supports configurable concurrency, async RPS rate limiting, dry-run mode, raw HTTP/1.1 socket framing tests, and optional RFC 5737 `X-Forwarded-For` rotation for local `trustProxy: true` WAF runs.
   - Refuses non-localhost targets with exit code `2` unless **both** an unexpired ownership scope file (`ownershipConfirmed: true`, exact host/scheme/port, no wildcards) **and** a matching `--allow-host <host>` hard allowlist entry are provided.
   - Separates HTTP `429` rate-limit responses from WAF blocks so throttling never inflates block rates.
@@ -129,6 +130,30 @@ node dist/cli.js run \
 - **Timing analysis** (`computeTimingStats`, `compareTimingSamples`) — median, p95, sample standard deviation, and a sigma-thresholded "significantly slower" verdict against baseline route samples.
 - **Error-signature matcher** (`matchErrorSignatures`, `loadErrorSignatures`) — scans responses using the extendable YAML/JSON catalog at `data/error-signatures.yaml` (`database`, `stack-trace`, `template`, `framework-debug`).
 - **Reflection analysis** (`analyzeReflection`) — checks raw, HTML-entity, hex-entity, URL-encoded, double-URL-encoded, JSON-escaped, and Unicode-escaped forms and classifies context (`script`, `html-tag`, `html-attribute`, `plain-text`, `json-string`).
+
+### Authenticated Sessions
+
+Run regression checks and coverage crawling against logged-in areas of your own applications using `--session-config` (off by default):
+
+```bash
+cp session.example.yaml session.local.yaml
+# Edit session.local.yaml (env var NAMES only — literal credentials are rejected)
+
+export PATHFINDER_USERNAME="qa-user"
+export PATHFINDER_PASSWORD="change-me"
+
+node dist/cli.js run \
+  --target http://127.0.0.1:8080 \
+  --session-config session.local.yaml \
+  --crawl \
+  --report-json reports/auth.json \
+  --report-md reports/auth.md
+```
+
+- **Cookie jar** (`CookieJar`) — captures `Set-Cookie` headers (preserving multiple headers with `Expires` commas), enforces expiry/`Max-Age`, domain/host-only, path, and `Secure` scoping, and attaches matching cookies across both runner and crawler requests.
+- **Login flow** — supports `POST`/`GET`/`PUT` form or JSON bodies (including `jsonTemplate` with `{{username}}`/`{{password}}`) and validates success via status code, redirect target, and/or body marker before any test traffic is sent.
+- **Static session mode** — set `mode: "static"` with `cookieEnv` and/or `authorizationEnv` to read pre-obtained cookies or an `Authorization` header directly from environment variables.
+- **Session health & redaction** — detects mid-run expiry (`401`, redirect to login, or configured body marker), performs a single-flight re-login once, marks affected cases in JSON/Markdown reports, and redacts `Cookie`, `Authorization`, and `Set-Cookie` headers as well as known secret values from reports and errors.
 
 ### Non-Localhost Authorized Targets
 

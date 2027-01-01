@@ -333,3 +333,177 @@ export async function runSelfTest(corpusPath: string = defaultCorpusDir()): Prom
     await mock.close();
   }
 }
+
+export interface AuthMockWafOptions {
+  validUsername: string;
+  validPassword: string;
+  /** Optional number of authenticated requests allowed before expiring the session token. */
+  sessionTtlRequests?: number;
+  /** Optional static bearer token accepted alongside session cookies. */
+  staticBearerToken?: string;
+}
+
+export interface AuthMockWafServer extends MockWafServer {
+  loginAttempts: number;
+  protectedHits: number;
+  expireActiveSessions: () => void;
+}
+
+/**
+ * Starts a local mock WAF fronted by a login wall (`/login` -> session cookie)
+ * protecting `/account*` and `/api/private*` routes for authenticated session testing.
+ */
+export async function startMockWafWithAuth(options: AuthMockWafOptions): Promise<AuthMockWafServer> {
+  const activeSessions = new Map<string, number>();
+  let tokenSeq = 0;
+  let loginAttempts = 0;
+  let protectedHits = 0;
+
+  function extractCookie(cookieHeader: string | undefined, name: string): string | undefined {
+    if (!cookieHeader) return undefined;
+    for (const pair of cookieHeader.split(';')) {
+      const trimmed = pair.trim();
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      if (trimmed.slice(0, eq).trim() === name) {
+        return trimmed.slice(eq + 1).trim();
+      }
+    }
+    return undefined;
+  }
+
+  function isAuthenticated(req: http.IncomingMessage): boolean {
+    if (options.staticBearerToken) {
+      const auth = String(req.headers['authorization'] ?? '');
+      if (auth === `Bearer ${options.staticBearerToken}`) return true;
+    }
+    const token = extractCookie(req.headers['cookie'], 'pf_session');
+    if (!token) return false;
+    const remaining = activeSessions.get(token);
+    if (remaining === undefined) return false;
+    if (options.sessionTtlRequests !== undefined) {
+      if (remaining <= 0) {
+        activeSessions.delete(token);
+        return false;
+      }
+      activeSessions.set(token, remaining - 1);
+    }
+    return true;
+  }
+
+  const server = http.createServer((req, res) => {
+    const rawUrl = req.url ?? '/';
+    const parsedUrl = new URL(rawUrl, 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+
+      // Login endpoint (supports form-urlencoded and JSON)
+      if (parsedUrl.pathname === '/login' && req.method === 'POST') {
+        loginAttempts += 1;
+        let username = '';
+        let password = '';
+        const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+        if (ct.includes('application/json')) {
+          try {
+            const parsed = JSON.parse(body) as Record<string, unknown>;
+            username = String(parsed.username ?? '');
+            password = String(parsed.password ?? '');
+          } catch {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'invalid json' }));
+            return;
+          }
+        } else {
+          const params = new URLSearchParams(body);
+          username = params.get('username') ?? '';
+          password = params.get('password') ?? '';
+        }
+
+        if (username === options.validUsername && password === options.validPassword) {
+          tokenSeq += 1;
+          const token = `sess-${tokenSeq}`;
+          activeSessions.set(token, options.sessionTtlRequests ?? Number.MAX_SAFE_INTEGER);
+          res.writeHead(302, {
+            Location: '/account',
+            'Set-Cookie': `pf_session=${token}; Path=/; HttpOnly`,
+            'Content-Type': 'application/json',
+          });
+          res.end(JSON.stringify({ ok: true, authenticated: true }));
+          return;
+        }
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid credentials' }));
+        return;
+      }
+
+      if (parsedUrl.pathname === '/login' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<form action="/login" method="POST"><input name="username"/><input name="password" type="password"/></form>');
+        return;
+      }
+
+      // Enforce login wall on protected routes
+      const isProtected =
+        parsedUrl.pathname === '/account' ||
+        parsedUrl.pathname.startsWith('/account/') ||
+        parsedUrl.pathname.startsWith('/api/private');
+      if (isProtected && !isAuthenticated(req)) {
+        const accept = String(req.headers['accept'] ?? '');
+        if (accept.includes('text/html')) {
+          res.writeHead(302, { Location: '/login', 'Content-Type': 'text/plain' });
+          res.end('Redirecting to /login');
+          return;
+        }
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'authentication required' }));
+        return;
+      }
+
+      if (isProtected) {
+        protectedHits += 1;
+      }
+
+      // Run standard mock WAF inspection on authenticated/public routes
+      const blockStatus = shouldBlockInMockWaf(rawUrl, req.headers, body);
+      if (blockStatus !== null) {
+        res.writeHead(blockStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ blocked: true, status: blockStatus }));
+        return;
+      }
+
+      if (parsedUrl.pathname === '/account') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><body><h1>Account Dashboard</h1><a href="/account/search?q=docs">Search</a></body></html>');
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, protected: isProtected, url: rawUrl }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as AddressInfo;
+
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    port: addr.port,
+    get loginAttempts() {
+      return loginAttempts;
+    },
+    get protectedHits() {
+      return protectedHits;
+    },
+    expireActiveSessions() {
+      activeSessions.clear();
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  };
+}
+

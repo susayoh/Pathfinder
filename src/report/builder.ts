@@ -7,6 +7,7 @@ import type {
   PathfinderReport,
   ReportAnalysisSummary,
   ReportRetrySummary,
+  ReportSessionSummary,
   VariationMetrics,
 } from './types.js';
 
@@ -209,6 +210,19 @@ export function buildReport(
     };
   }
 
+  let sessionSummary: ReportSessionSummary | undefined;
+  if (execution.session) {
+    const expiredCases = results.filter((r) => r.session?.expiredDetected).length;
+    const reauthenticatedCases = results.filter((r) => r.session?.reloginSucceeded).length;
+    sessionSummary = {
+      mode: execution.session.mode,
+      initialLoginSucceeded: execution.session.initialLoginSucceeded,
+      reloginCount: execution.session.reloginCount,
+      expiredCases,
+      reauthenticatedCases,
+    };
+  }
+
   return {
     schemaVersion: '1.0.0',
     tool: 'pathfinder',
@@ -240,6 +254,7 @@ export function buildReport(
     byVariation,
     retrySummary,
     analysisSummary,
+    sessionSummary,
     coverage: options.coverage,
     misses,
     falsePositives,

@@ -1,0 +1,41 @@
+# Example authenticated session configuration for Pathfinder.
+# Credentials MUST come from environment variables only — never put real
+# passwords, cookies, or tokens in this file.
+#
+# Usage:
+#   export PATHFINDER_USERNAME="qa-user"
+#   export PATHFINDER_PASSWORD="change-me"
+#   node dist/cli.js run --target http://127.0.0.1:8080 --session-config session.local.yaml
+
+schemaVersion: "1.0.0"
+mode: "login"
+
+login:
+  url: "/login"
+  method: "POST"
+  contentType: "form" # "form" or "json"
+  usernameField: "username"
+  passwordField: "password"
+  # Optional non-secret extra fields:
+  # extraFields:
+  #   remember: "1"
+  # Optional JSON body template when contentType is "json":
+  # jsonTemplate: '{"auth":{"user":"{{username}}","pass":"{{password}}"}}'
+  credentialsEnv:
+    usernameVar: "PATHFINDER_USERNAME"
+    passwordVar: "PATHFINDER_PASSWORD"
+  success:
+    statusCodes: [200, 302]
+    redirectTargetIncludes: "/account"
+    # bodyContains: "Welcome"
+
+# Optional expiry detection overrides (defaults to HTTP 401 and redirect to login URL):
+expiryDetection:
+  statusCodes: [401]
+  redirectTargetIncludes: "/login"
+
+# Alternative static mode (comment out mode/login above to use):
+# mode: "static"
+# static:
+#   cookieEnv: "PATHFINDER_SESSION_COOKIE"
+#   authorizationEnv: "PATHFINDER_AUTH_HEADER"

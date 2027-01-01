@@ -6,8 +6,9 @@ import { loadErrorSignatures } from './analysis/index.js';
 import { ALL_CATEGORIES, ATTACK_CATEGORIES, loadCorpus, type AttackCategory, type TestCategory } from './corpus/index.js';
 import { crawlTargetSurfaces, generateCasesFromSurfaceMap, type CoverageSummary } from './coverage/index.js';
 import { buildReport, diffReports, evaluateCiGate, renderMarkdownReport, type PathfinderReport } from './report/index.js';
-import { runTestCases, SafetyRefusalError } from './runner/index.js';
+import { enforceTargetSafety, runTestCases, SafetyRefusalError } from './runner/index.js';
 import { runSelfTest } from './selftest/index.js';
+import { loadSessionConfig, SessionLoginError, SessionManager } from './session/index.js';
 import { generateVariations } from './variations/index.js';
 
 interface ParsedArgs {
@@ -46,6 +47,7 @@ const VALUE_FLAGS = new Set([
   'error-signatures',
   'baseline-samples',
   'timing-sigma',
+  'session-config',
 ]);
 
 function defaultCorpusDir(): string {
@@ -169,6 +171,7 @@ Core Options (run):
   --error-signatures <path>       Custom YAML/JSON error signature file (default: data/error-signatures.yaml)
   --baseline-samples <n>          Clean baseline requests per unique route for --analyze (default: 5)
   --timing-sigma <k>              Std-dev threshold for significantly-slower verdict (default: 3)
+  --session-config <path>         Authenticated session YAML/JSON config (credentials read from env vars)
 
 Safety Options:
   --scope <path>                  Ownership scope JSON/YAML file (required for non-localhost targets)
@@ -240,6 +243,13 @@ function printSummaryTable(report: PathfinderReport): void {
         `errorHits=${as.errorSignatureHits} | reflections=${as.reflectionsFound} | slower=${as.significantlySlowerCount}\n`,
     );
   }
+  if (report.sessionSummary) {
+    const ss = report.sessionSummary;
+    process.stdout.write(
+      `\nSession (${ss.mode}): initial=${ss.initialLoginSucceeded ? 'ok' : 'failed'} | ` +
+        `relogins=${ss.reloginCount} | expiredCases=${ss.expiredCases} | reauthenticated=${ss.reauthenticatedCases}\n`,
+    );
+  }
   if (report.coverage) {
     const cov = report.coverage;
     process.stdout.write(
@@ -282,6 +292,14 @@ async function cmdCrawl(parsed: ParsedArgs): Promise<number> {
   const maxDepth = parseNumberFlag(parsed, 'max-depth', 2);
   const rps = parseNumberFlag(parsed, 'rps', 15);
   const timeoutMs = parseNumberFlag(parsed, 'timeout-ms', 5000);
+  const sessionConfigPath = getOne(parsed, 'session-config');
+  let sessionManager: SessionManager | undefined;
+  if (sessionConfigPath) {
+    const verifiedTarget = enforceTargetSafety(targetUrl, { scope, hardAllowlist });
+    const sessionConfig = loadSessionConfig(sessionConfigPath);
+    sessionManager = new SessionManager(sessionConfig, verifiedTarget, { timeoutMs });
+    await sessionManager.login();
+  }
 
   const surfaceMap = await crawlTargetSurfaces({
     targetUrl,
@@ -291,6 +309,7 @@ async function cmdCrawl(parsed: ParsedArgs): Promise<number> {
     maxDepth,
     rateLimitRps: rps,
     timeoutMs,
+    sessionManager,
   });
 
   const outJson = getOne(parsed, 'report-json') ?? getOne(parsed, 'out-json');
@@ -387,6 +406,19 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     includeClean: !parsed.booleans.has('no-clean'),
   });
 
+  const timeoutMs = parseNumberFlag(parsed, 'timeout-ms', 5000);
+  const sessionConfigPath = getOne(parsed, 'session-config');
+  let sessionManager: SessionManager | undefined;
+  if (sessionConfigPath) {
+    const verifiedTarget = enforceTargetSafety(targetUrl, { scope, hardAllowlist });
+    const sessionConfig = loadSessionConfig(sessionConfigPath);
+    if (!dryRun) {
+      sessionManager = new SessionManager(sessionConfig, verifiedTarget, { timeoutMs });
+      // Authenticate before crawling or sending any test traffic; fails clearly on bad credentials.
+      await sessionManager.login();
+    }
+  }
+
   let coverage: CoverageSummary | undefined;
   let allCases = [...loaded.cases];
 
@@ -399,8 +431,9 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
       maxPages: parseNumberFlag(parsed, 'max-pages', 25),
       maxDepth: parseNumberFlag(parsed, 'max-depth', 2),
       rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
-      timeoutMs: parseNumberFlag(parsed, 'timeout-ms', 5000),
+      timeoutMs,
       seedsOnly: dryRun,
+      sessionManager,
     });
     const attackCats = categories
       ? categories.filter((c): c is AttackCategory => (ATTACK_CATEGORIES as readonly string[]).includes(c))
@@ -452,7 +485,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     safety: { scope, hardAllowlist },
     concurrency: parseNumberFlag(parsed, 'concurrency', 4),
     rateLimitRps: parseNumberFlag(parsed, 'rps', 25),
-    timeoutMs: parseNumberFlag(parsed, 'timeout-ms', 5000),
+    timeoutMs,
     dryRun,
     useXff,
     retryWithTransforms,
@@ -463,6 +496,7 @@ async function cmdRun(parsed: ParsedArgs): Promise<number> {
     errorSignatures,
     baselineSamplesPerRoute,
     timingSigmaThreshold,
+    sessionManager,
     verdictOptions: {
       treat429AsBlocked: parsed.booleans.has('allow-429-as-blocked'),
       allow404AsAllowed: !parsed.booleans.has('strict-404'),
@@ -555,6 +589,10 @@ async function main(): Promise<void> {
 main().catch((err: unknown) => {
   if (err instanceof SafetyRefusalError) {
     process.stderr.write(`Safety refusal: ${err.message}\n`);
+    process.exit(2);
+  }
+  if (err instanceof SessionLoginError) {
+    process.stderr.write(`Session login failed: ${err.message}\n`);
     process.exit(2);
   }
   const message = err instanceof Error ? err.message : String(err);

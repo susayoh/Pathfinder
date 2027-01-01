@@ -1,6 +1,7 @@
 import { sendRequest } from '../runner/http-client.js';
 import { AsyncRateLimiter } from '../runner/rate-limiter.js';
 import { assertSameOrigin, enforceTargetSafety, type TargetSafetyOptions } from '../runner/safety.js';
+import type { SessionManager } from '../session/manager.js';
 import { parseHtmlDocument } from './html-parser.js';
 
 export type SurfaceKind = 'query' | 'form-field' | 'json-field';
@@ -42,6 +43,8 @@ export interface CrawlOptions {
   skipPatterns?: RegExp[];
   /** When true, avoids opening network sockets and maps only explicit seeds. */
   seedsOnly?: boolean;
+  /** Optional authenticated session manager providing cookies/Authorization headers. */
+  sessionManager?: SessionManager;
 }
 
 const DEFAULT_SKIP_PATTERNS: readonly RegExp[] = [
@@ -139,18 +142,51 @@ export async function crawlTargetSurfaces(options: CrawlOptions): Promise<Surfac
       assertSameOrigin(target.url, next.url);
       await limiter.acquire();
 
-      const res = await sendRequest(
+      const session = options.sessionManager;
+      const reqHeaders = [
+        { name: 'Accept', value: 'text/html,application/json;q=0.9,*/*;q=0.5' },
+        ...(session ? session.getRequestHeaders(next.url) : []),
+      ];
+      const observedGen = session?.getGeneration() ?? 0;
+
+      let res = await sendRequest(
         target,
         {
           method: 'GET',
           path: next.url.pathname || '/',
           rawQuery: next.url.search ? next.url.search.slice(1) : '',
           rawPath: `${next.url.pathname || '/'}${next.url.search}`,
-          headers: [{ name: 'Accept', value: 'text/html,application/json;q=0.9,*/*;q=0.5' }],
+          headers: reqHeaders,
           transport: 'http',
         },
         { timeoutMs, maxBodyBytes: 256 * 1024 },
       );
+      if (session) {
+        session.captureResponse(res, next.url);
+        if (session.isSessionExpired(res) && session.mode === 'login') {
+          const refreshed = await session.reloginIfExpired(observedGen);
+          if (refreshed) {
+            await limiter.acquire();
+            const retryHeaders = [
+              { name: 'Accept', value: 'text/html,application/json;q=0.9,*/*;q=0.5' },
+              ...session.getRequestHeaders(next.url),
+            ];
+            res = await sendRequest(
+              target,
+              {
+                method: 'GET',
+                path: next.url.pathname || '/',
+                rawQuery: next.url.search ? next.url.search.slice(1) : '',
+                rawPath: `${next.url.pathname || '/'}${next.url.search}`,
+                headers: retryHeaders,
+                transport: 'http',
+              },
+              { timeoutMs, maxBodyBytes: 256 * 1024 },
+            );
+            session.captureResponse(res, next.url);
+          }
+        }
+      }
 
       pagesCrawled += 1;
 

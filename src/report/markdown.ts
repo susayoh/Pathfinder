@@ -108,6 +108,14 @@ function renderCaseDetails(title: string, items: ExecutedCaseResult[], headingLe
         );
       }
     }
+    if (item.session?.expiredDetected) {
+      const outcome = item.session.reloginSucceeded
+        ? 're-login succeeded, retried once'
+        : item.session.reloginAttempted
+          ? 're-login failed'
+          : 'no automatic re-login (static session)';
+      lines.push(`  - **Session Expiry:** detected mid-run (${outcome})`);
+    }
   }
   return lines;
 }
@@ -241,6 +249,20 @@ export function renderMarkdownReport(report: PathfinderReport): string {
     if (errCats.length > 0 || reflCtx.length > 0) {
       lines.push('');
     }
+  }
+
+  if (report.sessionSummary) {
+    const ss = report.sessionSummary;
+    lines.push('## Session Summary');
+    lines.push('');
+    lines.push('| Metric | Value |');
+    lines.push('| --- | ---: |');
+    lines.push(`| Session Mode | \`${ss.mode}\` |`);
+    lines.push(`| Initial Authentication | ${ss.initialLoginSucceeded ? 'Succeeded' : 'Failed'} |`);
+    lines.push(`| Re-logins Performed | ${ss.reloginCount} |`);
+    lines.push(`| Cases Seeing Session Expiry | ${ss.expiredCases} |`);
+    lines.push(`| Cases Re-authenticated & Retried | ${ss.reauthenticatedCases} |`);
+    lines.push('');
   }
 
   if (report.coverage) {

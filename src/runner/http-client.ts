@@ -9,6 +9,8 @@ import type { VerifiedTarget } from './safety.js';
 export interface HttpSendResult {
   statusCode?: number;
   headers: Record<string, string>;
+  /** Raw Set-Cookie header values preserved individually (Expires dates contain commas). */
+  setCookies?: string[];
   bodyPreview: string;
   latencyMs: number;
   error?: string;
@@ -106,13 +108,19 @@ function sendViaNodeHttp(
         });
         res.on('end', () => {
           const headers: Record<string, string> = {};
+          const setCookies: string[] = [];
           for (const [k, v] of Object.entries(res.headers)) {
+            if (k.toLowerCase() === 'set-cookie') {
+              if (typeof v === 'string') setCookies.push(v);
+              else if (Array.isArray(v)) setCookies.push(...v);
+            }
             if (typeof v === 'string') headers[k] = v;
             else if (Array.isArray(v)) headers[k] = v.join(', ');
           }
           finish({
             statusCode: res.statusCode,
             headers,
+            setCookies: setCookies.length > 0 ? setCookies : undefined,
             bodyPreview: Buffer.concat(chunks).toString('utf8'),
             latencyMs: Date.now() - start,
           });
@@ -155,7 +163,12 @@ function sendViaNodeHttp(
   });
 }
 
-function parseRawHttpResponse(raw: string): { statusCode?: number; headers: Record<string, string>; bodyPreview: string } {
+function parseRawHttpResponse(raw: string): {
+  statusCode?: number;
+  headers: Record<string, string>;
+  setCookies?: string[];
+  bodyPreview: string;
+} {
   const sepIdx = raw.indexOf('\r\n\r\n');
   const head = sepIdx === -1 ? raw : raw.slice(0, sepIdx);
   const bodyPreview = sepIdx === -1 ? '' : raw.slice(sepIdx + 4);
@@ -164,13 +177,24 @@ function parseRawHttpResponse(raw: string): { statusCode?: number; headers: Reco
   const match = /^HTTP\/\d+\.\d+\s+(\d{3})/.exec(statusLine);
   const statusCode = match ? Number.parseInt(match[1]!, 10) : undefined;
   const headers: Record<string, string> = {};
+  const setCookies: string[] = [];
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i]!;
     const colon = line.indexOf(':');
     if (colon === -1) continue;
-    headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+    if (name === 'set-cookie') {
+      setCookies.push(val);
+    }
+    headers[name] = val;
   }
-  return { statusCode, headers, bodyPreview };
+  return {
+    statusCode,
+    headers,
+    setCookies: setCookies.length > 0 ? setCookies : undefined,
+    bodyPreview,
+  };
 }
 
 /**
@@ -233,6 +257,7 @@ function sendViaRawSocket(
           finish({
             statusCode: parsed.statusCode,
             headers: parsed.headers,
+            setCookies: parsed.setCookies,
             bodyPreview: parsed.bodyPreview,
             latencyMs: Date.now() - start,
           });
@@ -246,6 +271,7 @@ function sendViaRawSocket(
       finish({
         statusCode: parsed.statusCode,
         headers: parsed.headers,
+        setCookies: parsed.setCookies,
         bodyPreview: parsed.bodyPreview,
         latencyMs: Date.now() - start,
         error: parsed.statusCode === undefined ? 'Unparseable or empty raw HTTP response' : undefined,
@@ -270,6 +296,7 @@ function sendViaRawSocket(
           finish({
             statusCode: parsed.statusCode,
             headers: parsed.headers,
+            setCookies: parsed.setCookies,
             bodyPreview: parsed.bodyPreview,
             latencyMs: Date.now() - start,
           });

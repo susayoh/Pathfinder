@@ -109,6 +109,14 @@ export interface ReportAnalysisSummary {
   avgSimilarity: number | null;
 }
 
+export interface ReportSessionSummary {
+  mode: 'login' | 'static';
+  initialLoginSucceeded: boolean;
+  reloginCount: number;
+  expiredCases: number;
+  reauthenticatedCases: number;
+}
+
 export interface PathfinderReport {
   schemaVersion: string;
   tool: string;
@@ -122,6 +130,7 @@ export interface PathfinderReport {
   byVariation: VariationMetrics[];
   retrySummary?: ReportRetrySummary;
   analysisSummary?: ReportAnalysisSummary;
+  sessionSummary?: ReportSessionSummary;
   coverage?: CoverageSummary;
   misses: ExecutedCaseResult[];
   falsePositives: ExecutedCaseResult[];
