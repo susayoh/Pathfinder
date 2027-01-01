@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-electron/
+release/
+
+# Runtime logs and persisted local data
+logs/
+*.log
+user-data/
+
+# Captures and artifacts
+screenshots/
+artifacts/
+.playwright-cli/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# AI Studio artifacts
+metadata.json
+server.ts
